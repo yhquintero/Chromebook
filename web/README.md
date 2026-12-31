@@ -16,9 +16,11 @@ Requiere solo **Python 3.11 + OpenSSL** (para generar el certificado ECDSA P-256
 pwsh -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-`install.ps1` refresca `PATH` desde el Registro (necesario tras instalar OpenSSL con `winget`, porque ShiningLight no lo añade al `PATH`), crea el entorno virtual **`.vent`**, localiza `openssl.exe` en `PATH` o en las rutas habituales de ShiningLight/WinGet/Chocolatey/Scoop/Git/MSYS2 —y si no existe, usa o instala `cryptography`—, genera `certs/ec-p256.key` y `certs/ec-p256.crt` (ECDSA P-256 / SHA-384, permisos restringidos con `icacls`), y crea `start.bat` y `start.ps1`.
+`install.ps1` refresca `PATH` desde el Registro (necesario tras instalar OpenSSL con `winget`, porque **ShiningLight no añade `C:\Program Files\OpenSSL-Win64\bin` al `PATH`** y `winget` no refresca la sesión abierta), crea el entorno virtual **`.vent`**, asegura `requirements.txt` (vacío, solo stdlib), localiza `openssl.exe` en `PATH` o en las rutas habituales de ShiningLight/WinGet/Chocolatey/Scoop/Git/MSYS2 —y si no existe, usa o instala `cryptography`—, genera `certs/server-key.pem` y `certs/server-cert.pem` (ECDSA P-256 / SHA-384, SAN `localhost`/`*.e2b.app`/`127.0.0.1`, ACL restringida con `icacls`), y crea `start.bat` y `start.ps1`.
 
-Opciones: `-Python 3.12`, `-Port 8443`, `-Force` (regenera el certificado), `-NoVenv`, `-NoWinget`, `-Launch`.
+`server.py` detecta automáticamente tanto `certs/server-*.pem` como `certs/ec-p256.*`.
+
+Opciones: `-Python 3.12`, `-Port 8443`, `-VenvDir .vent`, `-CertName server`, `-CertDays 3650`, `-CommonName localhost`, `-Force` (regenera el certificado), `-NoVenv`, `-NoWinget`, `-Launch`.
 
 ## Asesoría de lenguajes
 

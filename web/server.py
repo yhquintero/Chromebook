@@ -24,8 +24,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CERTS = ROOT / "certs"
-KEY = CERTS / "ec-p256.key"
-CRT = CERTS / "ec-p256.crt"
+# Acepta tanto la convencion de install.ps1 (server-*.pem) como ec-p256.*
+KEY = CERTS / "server-key.pem"
+CRT = CERTS / "server-cert.pem"
 PORT = int(os.environ.get("PORT", "8443"))
 HOST = "0.0.0.0"
 
@@ -98,9 +99,15 @@ def _generate_with_cryptography():
 
 
 def ensure_ecdsa_cert():
-    """Genera un par de claves ECDSA P-256 si no existe (openssl o cryptography)."""
-    if KEY.exists() and CRT.exists():
-        return
+    """Localiza o genera un par de claves ECDSA P-256 (openssl o cryptography)."""
+    global KEY, CRT
+    for crt, key in (
+        (CERTS / "server-cert.pem", CERTS / "server-key.pem"),
+        (CERTS / "ec-p256.crt", CERTS / "ec-p256.key"),
+    ):
+        if crt.exists() and key.exists():
+            KEY, CRT = key, crt
+            return
     CERTS.mkdir(exist_ok=True)
     try:
         _generate_with_openssl()
