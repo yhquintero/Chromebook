@@ -22,13 +22,40 @@ Para OpenSSL hace lo mismo: `PATH` + rutas de ShiningLight/WinGet/Chocolatey/Sco
 
 `server.py` detecta automáticamente tanto `certs/server-*.pem` como `certs/ec-p256.*`.
 
-Opciones: `-Python 3.12`, `-PythonPath C:\Program Files\Python312\python.exe`, `-OpenSSLPath ...`, `-Port 8443`, `-VenvDir .vent`, `-CertName server`, `-CertDays 3650`, `-CommonName localhost`, `-Force` (regenera el certificado), `-NoVenv`, `-NoWinget`, `-Launch`.
+Opciones: `-Python 3.12`, `-PythonPath C:\Program Files\Python312\python.exe`, `-OpenSSLPath ...`, `-NoTrustCA`, `-Port 8443`, `-VenvDir .vent`, `-CertName server`, `-CertDays 3650`, `-CommonName localhost`, `-Force` (regenera el certificado), `-NoVenv`, `-NoWinget`, `-Launch`.
 
 El sondaje de cada candidato **no usa `python -c "..."`**: PowerShell arma la línea de órdenes como `python.exe -c "...."` y las comillas dobles del código Python rompen `argv` (reglas msvcrt), así que el intérprete recibe un programa corrupto y sale con código ≠ 0 —se traducía en «Python no encontrado» teniendo Python 3.12 instalado en `C:\Program Files\Python312`. Ahora el script de sondaje se escribe en `%TEMP%\yuna_py_probe.py` y se ejecuta por ruta, sin comillas en la línea de órdenes. Si aun así fallara, queda una red de seguridad: si existe un `python.exe` cuyo directorio coincide con la versión pedida, se usa directamente (avisando), y al final se lista **por qué** rechazó cada candidato.
 
 Si quieres dejar de pagar el peaje del alias del Store: **Configuración → Aplicaciones → Configuración avanzada de aplicaciones → «Alias de aplicación de ejecución de Python»** → desactivar.
 
 > **Importante:** `install.ps1` se mantiene deliberadamente en **ASCII puro y sin bloques de comentario `<# ... #>`**. Windows PowerShell 5.1 lee los ficheros sin BOM con la codepage ANSI del sistema; si aparecen tildes o `·` dentro de la ayuda commentada, el analizador puede cerrar el bloque antes de tiempo y producir errores del tipo `ParserError: Falta la expresión después del operador unario "-"`.
+
+## Candado real: CA local ECDSA (sin el aviso «No seguro»)
+
+Un certificado **autofirmado** siempre producirá `NET::ERR_CERT_AUTHORITY_INVALID`, y si además el servidor envía `Strict-Transport-Security` el navegador **oculta el enlace «Continuar»**: la consola queda inaccesible. Por eso `server.py` ya no usa autofirmado directo, sino una **cadena con CA local**, igual que `mkcert`:
+
+| Fichero | Qué es | Vida |
+| --- | --- | --- |
+| `certs/yuna-ca.pem` + `yuna-ca-key.pem` | CA local `CN=YUNA Local CA`, ECDSA P-256, `CA:TRUE pathlen:0`, firma SHA-384 | 10 años |
+| `certs/server-cert.pem` | **cadena** hoja + CA (dos bloques PEM) | 397 días (tope 825) |
+| `certs/server-key.pem` | Clave de la hoja, `prime256v1` | — |
+
+- La hoja lleva `SAN: DNS:localhost, DNS:*.e2b.app, IP:127.0.0.1`, `extendedKeyUsage=serverAuth` y `authorityKeyIdentifier`.
+- El servidor **envía la cadena completa**, así que el navegador arma la ruta de validación sin depender de AIA/OCSP.
+- **HSTS desactivado por defecto**: solo se manda con `--hsts` (o `YUNA_HSTS=1`) y únicamente sobre TLS.
+- Variables de entorno que respetan `server.py` e `install.ps1`: `YUNA_CERT_NAME`, `YUNA_LEAF_DAYS`, `YUNA_CA_DAYS`, `YUNA_SAN`, `YUNA_IPSAN`, `YUNA_LEAF_CN`, `YUNA_FORCE_CERT`.
+- `python server.py --setup-cert` genera/valida CA + hoja y sale (es lo que invoca `install.ps1`, para que la criptografía tenga una sola fuente de verdad). `--force-cert` regenera.
+
+### Confiar la CA en Windows (lo hace `install.ps1`)
+
+```powershell
+certutil -addstore -user Root .\certs\yuna-ca.pem     # instalar (usuario actual, sin admin)
+certutil -delstore  -user Root "YUNA Local CA"        # quitar cuando termines
+```
+
+Sin el instalador: `python server.py --setup-cert` y luego el `certutil` de arriba. En el README de PowerShell 7 o 5.1 da igual. También vale doble clic sobre `yuna-ca.pem` → *Instalar certificado* → **Usuario actual** → **Entidades de certificación de raíz confiables**. Después hay que **reiniciar el navegador** para que relea el almacén.
+
+`install.ps1` instala la CA automáticamente; con `-NoTrustCA` se omite y deja las instrucciones.
 
 ## Solución de problemas en Windows
 
@@ -47,6 +74,18 @@ Recuperación manual en tu PC:
 cd D:\Proyectos\Github\Chromebook\web
 Remove-Item .\certs\*.pem, .\certs\*.crt, .\certs\*.key -Force -ErrorAction SilentlyContinue
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Force
+```
+
+### `NET::ERR_CERT_AUTHORITY_INVALID` y «el sitio web usa HSTS»
+
+Dos problemas distintos que hay que resolver por separado:
+
+1. **Falta de confianza**: instala la CA local (`certutil -addstore -user Root .\certs\yuna-ca.pem`) y **reinicia** Edge/Chrome. Si el `.pem` es autofirmado (un solo bloque `BEGIN CERTIFICATE`), ejecuta `python server.py --setup-cert --force-cert` para re-emitirlo con la CA.
+2. **Política HSTS cacheada**: aunque el servidor ya no envíe HSTS, el navegador recuerda la anterior y no muestra «Continuar». Limpia la entrada:
+
+```text
+edge://net-internals/#hsts   ->  Delete domain security policies  ->  localhost  ->  Delete
+chrome://net-internals/#hsts ->  igual, y reinicia el navegador
 ```
 
 ### `ParserError` tras un `git pull`
