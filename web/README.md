@@ -30,7 +30,28 @@ Si quieres dejar de pagar el peaje del alias del Store: **Configuración → Apl
 
 > **Importante:** `install.ps1` se mantiene deliberadamente en **ASCII puro y sin bloques de comentario `<# ... #>`**. Windows PowerShell 5.1 lee los ficheros sin BOM con la codepage ANSI del sistema; si aparecen tildes o `·` dentro de la ayuda commentada, el analizador puede cerrar el bloque antes de tiempo y producir errores del tipo `ParserError: Falta la expresión después del operador unario "-"`.
 
-Si `install.ps1` sigue fallando tras un `git pull`, comprueba que no quedó una fusión duplicada (una sola línea `[CmdletBinding()]` y una sola `param(`):
+## Solución de problemas en Windows
+
+### `ssl.SSLError: [X509: KEY_VALUES_MISMATCH] key values mismatch`
+
+Significa que `web\certs\server-key.pem` y `web\certs\server-cert.pem` proceden de **generaciones distintas**: típico resto de un instalador interrumpido (se regeneró la clave pero quedó el certificado viejo, o viceversa). Que los dos ficheros existan **no** demuestra que sean el par correcto.
+
+Ambos lados lo verifican ahora de forma activa:
+
+- **`server.py`** carga el par en `ssl.SSLContext` antes de escuchar; si falla o está caducado, lo borra, lo regenera (OpenSSL o `cryptography`) y arranca. También puedes forzarlo: `$env:YUNA_FORCE_CERT = "1"` (o `python server.py --force-cert`).
+- **`install.ps1`** hace dos comprobaciones antes de dar el certificado por bueno: cargar el par con `ssl.SSLContext.load_cert_chain()` (mediante un `.py` temporal, no `python -c`) y comparar el SHA-256 de la clave pública PEM exportada con `openssl pkey -pubout` frente a `openssl x509 -pubkey`. Si difieren, regenera ambos ficheros y vuelve a verificar.
+
+Recuperación manual en tu PC:
+
+```powershell
+cd D:\Proyectos\Github\Chromebook\web
+Remove-Item .\certs\*.pem, .\certs\*.crt, .\certs\*.key -Force -ErrorAction SilentlyContinue
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Force
+```
+
+### `ParserError` tras un `git pull`
+
+Si `install.ps1` vuelve a fallar al parsear, comprueba que no quedó una fusión duplicada (debe haber **una sola** línea `[CmdletBinding()]` y **una sola** `param(`):
 
 ```powershell
 (Select-String -Path .\install.ps1 -Pattern '^\[CmdletBinding\(\)\]','^param\(').Count   # debe dar 2

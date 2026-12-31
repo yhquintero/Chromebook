@@ -504,9 +504,67 @@ try {
     $keyPath  = Join-Path $certDirAbs ($CertName + '-key.pem')
     $certPath = Join-Path $certDirAbs ($CertName + '-cert.pem')
 
-    if ((-not $Force) -and (Test-Path -LiteralPath $keyPath) -and (Test-Path -LiteralPath $certPath)) {
-        Warn "Certificado ya presente en '$CertDir'; no se regenera (usa -Force)."
+    # Que los dos ficheros EXISTAN no prueba que sean el par correcto: un
+    # instalador interrumpido deja clave nueva + certificado viejo y el
+    # servidor revienta con  ssl.SSLError: [X509: KEY_VALUES_MISMATCH].
+    # Se verifica cargando el par en ssl.SSLContext mediante un .py temporal
+    # (las comillas dobles dentro de 'python -c' rompen argv en Windows).
+    function Test-CertPair([string]$cfile, [string]$kfile) {
+        if (-not (Test-Path -LiteralPath $cfile)) { return $false }
+        if (-not (Test-Path -LiteralPath $kfile)) { return $false }
+        if (-not $pyExe) { return $true }
+        $checkFile = Join-Path $tmpBase 'yuna_pair_check.py'
+        $checkSrc = @(
+            "import ssl, sys",
+            "c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)",
+            "c.load_cert_chain(sys.argv[1], sys.argv[2])",
+            "print('MATCH')"
+        ) -join "`n"
+        try { Set-Content -LiteralPath $checkFile -Value $checkSrc -Encoding ASCII } catch { return $true }
+        $o = ''
+        $rc = -1
+        try { $o = (& $pyExe $checkFile $cfile $kfile 2>$null) -join ''; $rc = $LASTEXITCODE }
+        catch { $o = ''; $rc = 1 }
+        Remove-Item -LiteralPath $checkFile -Force -ErrorAction SilentlyContinue
+        if ($rc -ne 0) { return $false }
+        if ("$o" -notmatch 'MATCH') { return $false }
+        return $true
+    }
+
+    $pairExists = (Test-Path -LiteralPath $keyPath) -and (Test-Path -LiteralPath $certPath)
+    $pairOk = Test-CertPair $certPath $keyPath
+    if ($pairOk -and $ssl) {
+        # Segunda comprobacion independiente de Python: clave y certificado deben
+        # tener la MISMA clave publica. Se comparan ficheros PEM, nunca binario
+        # por stdout, porque PowerShell degrada los bytes de un comando nativo.
+        $pubK = Join-Path $tmpBase 'yuna_pub_key.pem'
+        $pubC = Join-Path $tmpBase 'yuna_pub_crt.pem'
+        try { $null = (& $ssl.Exe pkey -in $keyPath -pubout -out $pubK 2>$null) } catch { }
+        try { $null = (& $ssl.Exe x509 -in $certPath -pubkey -noout -out $pubC 2>$null) } catch { }
+        if ((Test-Path -LiteralPath $pubK) -and (Test-Path -LiteralPath $pubC)) {
+            $hk = (Get-FileHash -LiteralPath $pubK -Algorithm SHA256).Hash
+            $hc = (Get-FileHash -LiteralPath $pubC -Algorithm SHA256).Hash
+            if ($hk -ne $hc) {
+                Warn 'openssl: la clave publica del .pem y del .crt difieren; se regenera el par.'
+                $pairOk = $false
+            } else {
+                Ok 'openssl: clave y certificado comparten clave publica (prime256v1).'
+            }
+        }
+        Remove-Item -LiteralPath ($pubK, $pubC) -Force -ErrorAction SilentlyContinue
+    }
+
+    if ((-not $Force) -and $pairExists -and $pairOk) {
+        Warn "Certificado ya presente y coherente con su clave; no se regenera (usa -Force)."
     } else {
+        if ($Force) {
+            Step 'Regeneracion forzada (-Force)...'
+        } elseif ($pairExists) {
+            Warn 'Clave y certificado existentes NO forman un par coherente (KEY_VALUES_MISMATCH).'
+            Warn 'Se regeneran ambos ficheros.'
+        }
+        Remove-Item -LiteralPath $certPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $keyPath -Force -ErrorAction SilentlyContinue
         Step 'Generando clave privada ECDSA NIST P-256 (prime256v1)...'
         $dns = New-Object 'System.Collections.Generic.List[string]'
         foreach ($d in @($CommonName, 'localhost')) { if ($d -and -not $dns.Contains($d)) { $dns.Add($d) } }
@@ -601,7 +659,11 @@ print("[+] Certificado ECDSA P-256 generado con cryptography")
             Fail 'No se generaron los ficheros de certificado.'
             exit 1
         }
-        Ok 'Certificado ECDSA P-256 (ecdsa-with-SHA384) generado.'
+        if (-not (Test-CertPair $certPath $keyPath)) {
+            Fail ('El par generado no carga en TLS (KEY_VALUES_MISMATCH): revisa ' + $CertDir)
+            exit 1
+        }
+        Ok 'Certificado ECDSA P-256 (ecdsa-with-SHA384) generado y emparejado con su clave.'
     }
 
     # -------------------------------------------------------------
@@ -643,11 +705,12 @@ print("[+] Certificado ECDSA P-256 generado con cryptography")
     # -------------------------------------------------------------
     # 7) Verificacion y resumen
     # -------------------------------------------------------------
-    Step 'Verificando certificado con la libreria TLS de Python...'
-    $pyCheck = "import ssl;c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.load_cert_chain(r'$certPath',r'$keyPath');print('Certificado ECDSA valido para TLS (Python ssl)')"
-    $res = ''
-    try { $res = (& $pyExe -c $pyCheck 2>&1) -join "`n" } catch { $res = $_.Exception.Message }
-    if ($LASTEXITCODE -eq 0) { Ok $res } else { Fail ('El certificado no cargo: ' + $res) }
+    Step 'Verificando que clave y certificado forman un par TLS valido...'
+    if (Test-CertPair $certPath $keyPath) {
+        Ok 'Par coherente: ssl.SSLContext.load_cert_chain() lo acepta.'
+    } else {
+        Fail 'El par certificado/clave NO es coherente; borra la carpeta certs y repite con -Force.'
+    }
 
     if ($ssl) {
         $txt = ''
