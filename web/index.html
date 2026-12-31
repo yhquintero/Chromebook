@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="Consola interactiva de diagnóstico, decodificación de firmware y recuperación para Acer Chromebook 15 CB5-571 (AURON_YUNA).">
+<title>YUNA // Consola de Recuperación CB5-571</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="aurora" aria-hidden="true"><span></span><span></span><span></span></div>
+
+<div class="shell">
+  <!-- ================= SIDEBAR ================= -->
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 40 40" fill="none"><path d="M20 3 35 11v18L20 37 5 29V11L20 3Z" stroke="url(#g1)" stroke-width="2"/><path d="M14 24V16l6 8 6-8v8" stroke="url(#g1)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><defs><linearGradient id="g1" x1="0" y1="0" x2="40" y2="40"><stop stop-color="#22d3ee"/><stop offset="1" stop-color="#a855f7"/></linearGradient></defs></svg>
+      </div>
+      <div>
+        <div class="brand-title">YUNA<span class="accent">·</span>CONSOLE</div>
+        <div class="brand-sub">CB5-571 · AURON_YUNA</div>
+      </div>
+    </div>
+
+    <div class="secure-pill" id="securePill">
+      <span class="lock-icon" aria-hidden="true">🔒</span>
+      <span id="securePillText">HTTPS · ECDSA P-256</span>
+    </div>
+
+    <nav class="nav" aria-label="Navegación principal">
+      <button class="nav-item active" data-view="inicio"><span class="nav-ico">◈</span> Centro de mando</button>
+      <button class="nav-item" data-view="diagnostico"><span class="nav-ico">◎</span> Diagnóstico y ROM</button>
+      <button class="nav-item" data-view="wizard"><span class="nav-ico">▤</span> Ruta interactiva</button>
+      <button class="nav-item" data-view="tareas"><span class="nav-ico">✓</span> Tablero de tareas</button>
+      <button class="nav-item" data-view="comandos"><span class="nav-ico">⌘</span> Biblioteca de comandos</button>
+      <button class="nav-item" data-view="software"><span class="nav-ico">⌬</span> Software y lenguajes</button>
+      <button class="nav-item" data-view="seguridad"><span class="nav-ico">⛨</span> Seguridad y cifrado</button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="mini-progress">
+        <div class="mini-progress-top"><span>Progreso global</span><strong id="sidebarPct">0%</strong></div>
+        <div class="bar"><i id="sidebarBar"></i></div>
+      </div>
+      <div class="sidebar-meta">Sin telemetría · 100 % local<br>Flutter-free · Vanilla JS</div>
+    </div>
+  </aside>
+
+  <!-- ================= MAIN ================= -->
+  <main class="main">
+    <header class="topbar">
+      <button class="menu-btn" id="menuBtn" aria-label="Abrir menú">☰</button>
+      <div class="crumb"><span class="dot"></span> <span id="crumbText">Centro de mando</span></div>
+      <div class="topbar-right">
+        <span class="chip chip-cyan">CB5-571-C10Z</span>
+        <span class="chip chip-violet">AURON_YUNA</span>
+        <button class="btn btn-ghost" id="printBtn" title="Imprimir checklist">⎙ Imprimir</button>
+      </div>
+    </header>
+
+    <div class="content">
+
+      <!-- ============ VIEW: INICIO ============ -->
+      <section class="view active" id="view-inicio">
+        <div class="hero">
+          <div class="hero-copy">
+            <div class="eyebrow"><span class="pulse"></span> CONSOLA FORENSE · EDICIÓN VERIFICADA</div>
+            <h1>Desbloquea, decodifica y<br><span class="grad-text">recupera tu Chromebook</span></h1>
+            <p class="lead">Guía interactiva de nivel taller para el <strong>Acer Chromebook 15 CB5-571-C10Z</strong>: desde el diagnóstico sin monitor HDMI hasta la restauración del firmware de fábrica y la instalación de Windows por UEFI.</p>
+            <div class="hero-actions">
+              <button class="btn btn-primary" data-goto="wizard">Iniciar ruta interactiva →</button>
+              <button class="btn btn-outline" data-goto="diagnostico">Diagnosticar mi equipo</button>
+            </div>
+          </div>
+          <div class="hero-card">
+            <div class="ring-wrap">
+              <svg class="ring" viewBox="0 0 160 160" aria-hidden="true">
+                <circle cx="80" cy="80" r="68" class="ring-bg"/>
+                <circle cx="80" cy="80" r="68" class="ring-fg" id="heroRing"/>
+              </svg>
+              <div class="ring-center"><strong id="heroPct">0%</strong><span>completado</span></div>
+            </div>
+            <div class="hero-stats">
+              <div><b id="statDone">0</b><span>tareas listas</span></div>
+              <div><b id="statLeft">0</b><span>pendientes</span></div>
+              <div><b id="statCrit">0</b><span>críticas</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="identity-strip">
+          <div class="id-item"><span>PLACA</span><strong>AURON_YUNA / YUNA</strong></div>
+          <div class="id-item"><span>CPU</span><strong>Intel Broadwell (5ª gen)</strong></div>
+          <div class="id-item"><span>BIOS / AP</span><strong>Winbond W25Q64.V · 8 MB · 3,3 V</strong></div>
+          <div class="id-item"><span>EC (NO TOCAR)</span><strong>Winbond W25X40</strong></div>
+          <div class="id-item"><span>PROTECCIÓN WP</span><strong>Tornillo físico · sin GSC</strong></div>
+          <div class="id-item"><span>BACKUP</span><strong class="ok">stock-firmware-YUNA-20261223.rom ✔</strong></div>
+        </div>
+
+        <div class="section-head"><h2>Ruta maestra en 6 fases</h2><p>Cada fase se desbloquea al cumplir sus comprobaciones de seguridad.</p></div>
+        <div class="phase-grid" id="phaseGrid"></div>
+
+        <div class="callout callout-danger">
+          <div class="callout-ico">⚠</div>
+          <div>
+            <strong>Hallazgo forense de tus 20 fotos</strong>
+            <p>El script <em>sí completó</em> la instalación y dejó un backup válido. El fallo de arranque proviene del build <code>20261228</code> (2612.0), no de la pantalla ni de un error de procedimiento. <b>Restaura el backup y usa la UEFI estable <code>2609.3</code> / <code>20261027</code>. Nunca repitas <code>20261228</code>.</b></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ VIEW: DIAGNOSTICO ============ -->
+      <section class="view" id="view-diagnostico">
+        <div class="view-head"><div class="kicker">01 · MOTOR DE DIAGNÓSTICO</div><h1>Triagem clínica sin video</h1><p>Marca lo que observas. El motor cruza señales eléctricas, estado del firmware y síntomas para proponer la ruta exacta.</p></div>
+
+        <div class="diag-layout">
+          <div class="card">
+            <div class="card-head"><h3>Señales observadas</h3><div class="row-actions"><button class="btn btn-sm btn-outline" id="loadConfirmed">Cargar mi caso confirmado</button><button class="btn btn-sm btn-ghost" id="clearDiag">Limpiar</button></div></div>
+            <div class="symptom-groups" id="symptomGroups"></div>
+          </div>
+          <div class="card diag-result">
+            <div class="card-head"><h3>Diagnóstico en vivo</h3><span class="badge badge-cyan" id="diagConfidence">—</span></div>
+            <div id="diagOutput"></div>
+          </div>
+        </div>
+
+        <div class="section-head" style="margin-top:34px"><h2>Decodificador de firmware <span class="tag-new">LOCAL · SIN SUBIDA</span></h2><p>Arrastra tu archivo <code>.rom</code> o <code>.bin</code>: se analiza byte a byte en tu navegador con Web Crypto, sin enviarlo a ningún servidor.</p></div>
+        <div class="card decoder-card">
+          <div class="dropzone" id="dropzone">
+            <div class="drop-ico">⌬</div>
+            <strong>Suelta aquí <code>stock-firmware-YUNA-20261223.rom</code> o cualquier volcado del W25Q64</strong>
+            <span>o haz clic para seleccionar · máximo 16 MB · análisis 100 % en cliente</span>
+            <input type="file" id="romFile" accept=".rom,.bin,application/octet-stream" hidden>
+          </div>
+          <div id="romReport"></div>
+        </div>
+      </section>
+
+      <!-- ============ VIEW: WIZARD ============ -->
+      <section class="view" id="view-wizard">
+        <div class="view-head"><div class="kicker">02 · ASISTENTE PASO A PASO</div><h1>Ruta de recuperación interactiva</h1><p>12 fases con compuertas de seguridad, comandos copiables y verificación de cada tarea. Tu progreso se guarda automáticamente en este navegador.</p></div>
+        <div class="wizard-toolbar">
+          <div class="seg" id="platformSeg">
+            <button class="seg-btn active" data-platform="linux">🐧 Linux (recomendado)</button>
+            <button class="seg-btn" data-platform="windows">🪟 Windows (GUI)</button>
+          </div>
+          <div class="seg" id="targetSeg">
+            <button class="seg-btn active" data-target="stock">① Restaurar stock</button>
+            <button class="seg-btn" data-target="uefi">② Ir directo a UEFI 2609.3</button>
+          </div>
+        </div>
+        <div class="stepper" id="stepper"></div>
+        <div class="steps" id="steps"></div>
+      </section>
+
+      <!-- ============ VIEW: TAREAS ============ -->
+      <section class="view" id="view-tareas">
+        <div class="view-head"><div class="kicker">03 · GESTIÓN DE TAREAS</div><h1>Tablero de cumplimiento</h1><p>Todas las tareas necesarias, filtrables y exportables. Las marcadas como <span class="badge badge-red">CRÍTICA</span> son obligatorias antes de soldar, pinzar o grabar.</p></div>
+        <div class="task-toolbar">
+          <div class="seg" id="taskFilter">
+            <button class="seg-btn active" data-filter="all">Todas</button>
+            <button class="seg-btn" data-filter="pending">Pendientes</button>
+            <button class="seg-btn" data-filter="done">Completadas</button>
+            <button class="seg-btn" data-filter="critical">Solo críticas</button>
+          </div>
+          <div class="row-actions">
+            <button class="btn btn-sm btn-outline" id="exportBtn">⭳ Exportar progreso</button>
+            <button class="btn btn-sm btn-outline" id="importBtn">⭱ Importar</button>
+            <input type="file" id="importFile" accept=".json" hidden>
+            <button class="btn btn-sm btn-ghost" id="resetBtn">↺ Reiniciar</button>
+          </div>
+        </div>
+        <div class="card"><div id="taskBoard"></div></div>
+      </section>
+
+      <!-- ============ VIEW: COMANDOS ============ -->
+      <section class="view" id="view-comandos">
+        <div class="view-head"><div class="kicker">04 · REFERENCIA RÁPIDA</div><h1>Biblioteca de comandos</h1><p>Cópialos tal cual, uno por uno. Nunca ejecutes varios de grabación a la vez.</p></div>
+        <div class="search-wrap"><input type="search" id="cmdSearch" placeholder="Buscar comando, flashrom, 2609.3, sha256…" autocomplete="off"></div>
+        <div class="cmd-list" id="cmdList"></div>
+      </section>
+
+      <!-- ============ VIEW: SOFTWARE ============ -->
+      <section class="view" id="view-software">
+        <div class="view-head"><div class="kicker">05 · ASESORÍA TÉCNICA</div><h1>Qué software descargar y por qué</h1><p>Arquitectura de esta consola, elección de lenguaje y pilas de drivers para el AiTrip CH341A.</p></div>
+
+        <div class="card adv-card">
+          <h3>🧠 Lenguajes y tecnologías recomendados</h3>
+          <p class="muted">Para <strong>esta web</strong> elegí deliberadamente cero dependencias y cero CDNs: se abre desde un Live USB, no tiene superficie de ataque de <code>npm</code> y funciona sin Internet.</p>
+          <div class="tech-grid">
+            <div class="tech"><span class="tech-tag">FRONTEND</span><h4>HTML5 + CSS3 + JavaScript (Vanilla ES2020)</h4><p>Sin React/Vue/Angular ni bundlers. DOM nativo, <code>localStorage</code> y <code>Web Crypto API</code> para SHA-256 del ROM. Ideal para una herramienta forense que debe ser auditable y ejecutable offline.</p></div>
+            <div class="tech"><span class="tech-tag">BACKEND HTTPS</span><h4>Python 3 · biblioteca estándar + OpenSSL</h4><p><code>http.server</code> + <code>ssl</code> con certificado <strong>ECDSA P-256</strong>. Sin Flask/Django ni paquetes pip: menos dependencias = más seguridad y arranque instantáneo.</p></div>
+            <div class="tech"><span class="tech-tag">HARDWARE</span><h4>Bash + <code>flashrom</code> (Linux)</h4><p>Es la herramienta oficial que usa el script de MrChromebox. El software Windows del vendedor quedó descartado por falsos «éxitos» de grabación en YUNA.</p></div>
+            <div class="tech"><span class="tech-tag">OPCIONAL GUI</span><h4>AsProgrammer (C++, open source) + CH341PAR</h4><p>Solo si no puedes arrancar Linux. Portable, MIT, con base de datos de chips. Evita NeoProgrammer (cerrado, distribución no oficial).</p></div>
+          </div>
+          <div class="table-wrap">
+            <table><thead><tr><th>Alternativa</th><th>Veredicto</th><th>Motivo</th></tr></thead><tbody>
+              <tr><td>Vanilla JS + Python stdlib <b>(elegida)</b></td><td><span class="badge badge-green">ÓPTIMA</span></td><td>0 dependencias, offline, auditables, CSP estricta</td></tr>
+              <tr><td>React / Next.js + npm</td><td><span class="badge badge-amber">Exceso</span></td><td>Cadena de suministro y build innecesarios para 7 vistas</td></tr>
+              <tr><td>Electron / Tauri</td><td><span class="badge badge-amber">Exceso</span></td><td>Descarga pesada; un navegador ya basta</td></tr>
+              <tr><td>Solo ChromeOS shell</td><td><span class="badge badge-red">Bloqueada</span></td><td>El equipo no arranca; se necesita PC auxiliar</td></tr>
+            </tbody></table>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <h3>🐧 Vía recomendada: Linux + flashrom</h3>
+            <ol class="numbered">
+              <li>Descargar <strong>Ubuntu 22.04/24.04 Live USB</strong> en <code>ubuntu.com</code> y grabarlo con Rufus en otra PC.</li>
+              <li>Arrancar la PC auxiliar con ese USB (sin instalar).</li>
+              <li><code>sudo apt update &amp;&amp; sudo apt install -y flashrom</code></li>
+              <li><b>Sin driver adicional</b>: el kernel Linux ya soporta CH341A y flashrom usa libusb.</li>
+              <li><code>wget https://raw.githubusercontent.com/MrChromebox/scripts/main/download-fullrom.sh</code></li>
+            </ol>
+            <div class="callout callout-ok"><strong>✅ Por qué esta vía</strong><p>Es la misma que ejecuta firmware-util.sh internamente y la que recomienda la documentación de MrChromebox para unbricking externo.</p></div>
+          </div>
+          <div class="card">
+            <h3>🪟 Alternativa: Windows (GUI)</h3>
+            <ol class="numbered">
+              <li><strong>Driver WCH <code>CH341PAR</code></strong> (⚠️ NO <code>CH341SER</code>):<br><code>wch-ic.com/downloads/CH341PAR_EXE.html</code></li>
+              <li>Verificar en *Administrador de dispositivos*: <code>USB-EPP/I2C… CH341A</code> · VID <code>1A86</code> / PID <code>5512</code>.</li>
+              <li><strong>AsProgrammer</strong>: <code>github.com/nofeletru/UsbAsp-flash/releases</code> → <code>AsProgrammer_2.1.2.zip</code> (portable). Fork activo: <code>therealdreg/asprogrammer-dregmod</code>.</li>
+              <li><code>Hardware → CH341a</code> → <code>IC → Read ID</code> → leer 2 veces → <code>Open</code> el ROM → <code>Erase</code> → <code>Write</code> → <code>Verify</code>.</li>
+            </ol>
+            <div class="callout callout-warn"><strong>⚠️ No mezcles drivers</strong><p>Zadig → WinUSB es <em>solo</em> para flashrom en Windows y desactiva CH341PAR/AsProgrammer. Elige una pila u otra. Evita NeoProgrammer.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ VIEW: SEGURIDAD ============ -->
+      <section class="view" id="view-seguridad">
+        <div class="view-head"><div class="kicker">06 · POSTURA DE SEGURIDAD</div><h1>Cifrado, candado y privacidad</h1><p>Detalle criptográfico del transporte y garantías de esta consola.</p></div>
+        <div class="sec-hero">
+          <div class="sec-lock">🔒</div>
+          <div><div class="sec-title">Conexión <span id="secProtocol">HTTPS</span> · candado activo</div><div class="sec-sub" id="secHost">Evaluando contexto seguro…</div></div>
+          <span class="badge badge-green" id="secBadge">VERIFICANDO</span>
+        </div>
+        <div class="two-col">
+          <div class="card">
+            <h3>Criptografía de curva elíptica (ECC)</h3>
+            <div class="table-wrap"><table><tbody>
+              <tr><td>Certificado del servidor</td><td><b>ECDSA · NIST P-256 (<code>prime256v1</code>)</b></td></tr>
+              <tr><td>Firma del certificado</td><td><code>ecdsa-with-SHA384</code></td></tr>
+              <tr><td>Intercambio de claves</td><td><b>ECDHE sobre P-256</b> (perfecto secreto hacia adelante)</td></tr>
+              <tr><td>Versiones TLS</td><td>TLS 1.3 / TLS 1.2 mínimo (sin SSLv3, sin TLS 1.0/1.1)</td></tr>
+              <tr><td>Cifrado simétrico</td><td>AES-256-GCM · ChaCha20-Poly1305 (AEAD)</td></tr>
+              <tr><td>Vista previa del navegador</td><td>El proxy de Arena termina TLS con certificado <b>validado por el navegador</b> → candado verde; hacia el backend se usa la misma política ECDSA.</td></tr>
+            </tbody></table></div>
+          </div>
+          <div class="card">
+            <h3>Endurecimiento aplicado</h3>
+            <ul class="sec-list">
+              <li><b>HSTS</b> <code>max-age=63072000; includeSubDomains</code></li>
+              <li><b>CSP estricta</b> <code>default-src 'self'</code> · sin <code>unsafe-inline</code> · sin CDNs</li>
+              <li><b>X-Content-Type-Options</b> <code>nosniff</code></li>
+              <li><b>X-Frame-Options</b> <code>SAMEORIGIN</code></li>
+              <li><b>Referrer-Policy</b> <code>no-referrer</code></li>
+              <li><b>Permissions-Policy</b> bloquea cámara, micrófono y USB</li>
+              <li><b>Solo lectura</b>: POST/PUT/DELETE devuelven 405; ningún dato sale del equipo</li>
+              <li><b>Decodificador local</b>: el ROM nunca se sube; SHA-256 con <code>crypto.subtle</code></li>
+            </ul>
+          </div>
+        </div>
+        <div class="callout callout-ok"><div class="callout-ico">✓</div><div><strong>Privacidad verificable</strong><p>Esta página no carga fuentes, imágenes ni scripts de terceros, no tiene analítica y guarda tu progreso únicamente en <code>localStorage</code> de este navegador. Puedes desconectar Internet tras cargarla y seguir trabajando.</p></div></div>
+      </section>
+
+    </div>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<!-- Modal de compuerta de seguridad -->
+<div class="modal-back" id="gateModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="gateTitle">
+    <div class="modal-ico">⛨</div>
+    <h3 id="gateTitle">Compuerta de seguridad</h3>
+    <p id="gateBody"></p>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="gateCancel">Volver</button>
+      <button class="btn btn-primary" id="gateAccept">Confirmo y continúo</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
