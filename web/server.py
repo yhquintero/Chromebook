@@ -24,17 +24,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CERTS = ROOT / "certs"
-KEY = CERTS / "ec-p256.key"
-CRT = CERTS / "ec-p256.crt"
+# Acepta tanto la convencion de install.ps1 (server-*.pem) como ec-p256.*
+KEY = CERTS / "server-key.pem"
+CRT = CERTS / "server-cert.pem"
 PORT = int(os.environ.get("PORT", "8443"))
 HOST = "0.0.0.0"
 
 
-def ensure_ecdsa_cert():
-    """Genera un par de claves ECDSA P-256 si no existe (sinificar con openssl)."""
-    if KEY.exists() and CRT.exists():
-        return
-    CERTS.mkdir(exist_ok=True)
+def _generate_with_openssl():
     subprocess.run(
         ["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(KEY)],
         check=True, capture_output=True,
@@ -51,6 +48,80 @@ def ensure_ecdsa_cert():
         ],
         check=True, capture_output=True,
     )
+
+
+def _generate_with_cryptography():
+    """Fallback sin openssl.exe: usa la libreria 'cryptography' (bundled OpenSSL)."""
+    import datetime
+    import ipaddress
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    KEY.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ))
+    try:
+        os.chmod(KEY, 0o600)
+    except OSError:
+        pass  # Windows gestiona los permisos con ACL (install.ps1 los restringe)
+    name = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, "CB5-571 Recovery Console"),
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Arena Local Security"),
+        x509.NameAttribute(NameOID.COUNTRY_NAME, "US"),
+    ])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name).issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=3650))
+        .add_extension(x509.SubjectAlternativeName([
+            x509.DNSName("localhost"),
+            x509.DNSName("*.e2b.app"),
+            x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+        ]), critical=False)
+        .add_extension(x509.KeyUsage(
+            digital_signature=True, content_commitment=False,
+            key_encipherment=True, data_encipherment=False,
+            key_agreement=True, key_cert_sign=False, crl_sign=False,
+            encipher_only=False, decipher_only=False), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+        .sign(key, hashes.SHA384())
+    )
+    CRT.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+
+
+def ensure_ecdsa_cert():
+    """Localiza o genera un par de claves ECDSA P-256 (openssl o cryptography)."""
+    global KEY, CRT
+    for crt, key in (
+        (CERTS / "server-cert.pem", CERTS / "server-key.pem"),
+        (CERTS / "ec-p256.crt", CERTS / "ec-p256.key"),
+    ):
+        if crt.exists() and key.exists():
+            KEY, CRT = key, crt
+            return
+    CERTS.mkdir(exist_ok=True)
+    try:
+        _generate_with_openssl()
+        return
+    except (FileNotFoundError, OSError, subprocess.CalledProcessError):
+        pass
+    try:
+        _generate_with_cryptography()
+    except ImportError as exc:
+        raise RuntimeError(
+            "No se encontro openssl.exe ni el modulo 'cryptography'. "
+            "Ejecuta 'pwsh -ExecutionPolicy Bypass -File .\\install.ps1' "
+            "o instala OpenSSL / 'pip install cryptography'."
+        ) from exc
 
 
 def build_ssl_context():

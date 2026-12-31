@@ -8,7 +8,19 @@ Aplicación web autohospedada, colorida y sin dependencias para diagnosticar, de
 python3 web/server.py          # escucha en https://0.0.0.0:8443
 ```
 
-Requiere solo **Python 3.11 + OpenSSL** (para generar el certificado ECDSA P-256 si no existe). Sin `pip install`, sin `npm`, sin CDN.
+Requiere solo **Python 3.11 + OpenSSL** (para generar el certificado ECDSA P-256 si no existe). Si no hay `openssl` en `PATH`, `server.py` usa automáticamente el módulo Python `cryptography` como respaldo. Sin `npm`, sin CDN.
+
+### Windows (instalador automatizado)
+
+```powershell
+pwsh -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+`install.ps1` refresca `PATH` desde el Registro (necesario tras instalar OpenSSL con `winget`, porque **ShiningLight no añade `C:\Program Files\OpenSSL-Win64\bin` al `PATH`** y `winget` no refresca la sesión abierta), crea el entorno virtual **`.vent`**, asegura `requirements.txt` (vacío, solo stdlib), localiza `openssl.exe` en `PATH` o en las rutas habituales de ShiningLight/WinGet/Chocolatey/Scoop/Git/MSYS2 —y si no existe, usa o instala `cryptography`—, genera `certs/server-key.pem` y `certs/server-cert.pem` (ECDSA P-256 / SHA-384, SAN `localhost`/`*.e2b.app`/`127.0.0.1`, ACL restringida con `icacls`), y crea `start.bat` y `start.ps1`.
+
+`server.py` detecta automáticamente tanto `certs/server-*.pem` como `certs/ec-p256.*`.
+
+Opciones: `-Python 3.12`, `-Port 8443`, `-VenvDir .vent`, `-CertName server`, `-CertDays 3650`, `-CommonName localhost`, `-Force` (regenera el certificado), `-NoVenv`, `-NoWinget`, `-Launch`.
 
 ## Asesoría de lenguajes
 

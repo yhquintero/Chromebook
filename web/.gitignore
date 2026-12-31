@@ -90,3 +90,6 @@ logs/
 *.tmp
 *.bak
 tmp/
+
+#.vent/ (entorno virtual del instalador Windows)
+.vent/
