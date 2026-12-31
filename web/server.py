@@ -31,6 +31,18 @@ PORT = int(os.environ.get("PORT", "8443"))
 HOST = "0.0.0.0"
 
 
+def _force_utf8_output():
+    """Evita UnicodeEncodeError al redirigir la salida en Windows (cp1252/cp850)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            pass
+
+
+_force_utf8_output()
+
+
 def _generate_with_openssl():
     subprocess.run(
         ["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(KEY)],
@@ -98,30 +110,103 @@ def _generate_with_cryptography():
     CRT.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
 
 
-def ensure_ecdsa_cert():
-    """Localiza o genera un par de claves ECDSA P-256 (openssl o cryptography)."""
+# Convenciones aceptadas: install.ps1 genera server-*.pem; ec-p256.* es la antigua.
+PAIRS = (
+    (CERTS / "server-cert.pem", CERTS / "server-key.pem"),
+    (CERTS / "ec-p256.crt", CERTS / "ec-p256.key"),
+)
+
+# YUNA_FORCE_CERT=1 (o --force-cert) fuerza a regenerar el par aunque exista.
+FORCE_CERT = os.environ.get("YUNA_FORCE_CERT", "").lower() not in ("", "0", "false", "no")
+if "--force-cert" in sys.argv:
+    FORCE_CERT = True
+
+
+def _pair_loads(key, crt):
+    """True solo si clave y certificado forman un par usable por TLS.
+
+    Un `ssl.SSLError: [X509: KEY_VALUES_MISMATCH]` significa que el .pem de la
+    clave y el .crt/.pem del certificado proceden de generaciones distintas
+    (típico resto de un instalador interrumpido). La mera existencia de ambos
+    ficheros NO prueba que sean válidos.
+    """
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    try:
+        ctx.load_cert_chain(certfile=str(crt), keyfile=str(key))
+        return True
+    except (ssl.SSLError, OSError, ValueError):
+        return False
+
+
+def _pair_expired(crt):
+    """Best-effort: descarta certificados caducados si 'cryptography' está disponible."""
+    try:
+        import datetime
+
+        from cryptography import x509
+        data = Path(crt).read_bytes()
+        try:
+            cert = x509.load_pem_x509_certificate(data)
+        except Exception:
+            cert = x509.load_der_x509_certificate(data)
+        exp = getattr(cert, "not_valid_after_utc", None)
+        if exp is None:
+            exp = cert.not_valid_after.replace(tzinfo=datetime.timezone.utc)
+        return exp < datetime.datetime.now(datetime.timezone.utc)
+    except Exception:
+        return False
+
+
+def _drop(*files):
+    for f in files:
+        try:
+            Path(f).unlink()
+        except OSError:
+            pass
+
+
+def ensure_ecdsa_cert(force=None):
+    """Localiza, valida o genera un par ECDSA P-256 (openssl o cryptography)."""
     global KEY, CRT
-    for crt, key in (
-        (CERTS / "server-cert.pem", CERTS / "server-key.pem"),
-        (CERTS / "ec-p256.crt", CERTS / "ec-p256.key"),
-    ):
-        if crt.exists() and key.exists():
-            KEY, CRT = key, crt
-            return
+    if force is None:
+        force = FORCE_CERT
+    for crt, key in PAIRS:
+        if not (crt.exists() and key.exists()):
+            continue
+        if force:
+            print(f"[i] YUNA_FORCE_CERT: se descarta {crt.name} + {key.name}", file=sys.stderr)
+            _drop(crt, key)
+            continue
+        if not _pair_loads(key, crt):
+            print(f"[!] {crt.name} y {key.name} no son un par coherente (KEY_VALUES_MISMATCH): "
+                  f"se regeneran.", file=sys.stderr)
+            _drop(crt, key)
+            continue
+        if _pair_expired(crt):
+            print(f"[!] {crt.name} está caducado: se regenera.", file=sys.stderr)
+            _drop(crt, key)
+            continue
+        KEY, CRT = key, crt
+        return
+
     CERTS.mkdir(exist_ok=True)
+    _drop(KEY, CRT)  # evita mezclar restos de generaciones anteriores
     try:
         _generate_with_openssl()
-        return
     except (FileNotFoundError, OSError, subprocess.CalledProcessError):
-        pass
-    try:
-        _generate_with_cryptography()
-    except ImportError as exc:
+        try:
+            _generate_with_cryptography()
+        except ImportError as exc:
+            raise RuntimeError(
+                "No se encontro openssl.exe ni el modulo 'cryptography'. "
+                "Ejecuta 'powershell -ExecutionPolicy Bypass -File .\\install.ps1' "
+                "o instala OpenSSL / 'pip install cryptography'."
+            ) from exc
+    if not _pair_loads(KEY, CRT):
         raise RuntimeError(
-            "No se encontro openssl.exe ni el modulo 'cryptography'. "
-            "Ejecuta 'pwsh -ExecutionPolicy Bypass -File .\\install.ps1' "
-            "o instala OpenSSL / 'pip install cryptography'."
-        ) from exc
+            f"El par generado ({CRT.name} + {KEY.name}) no carga en TLS. "
+            "Borra la carpeta web/certs y vuelve a lanzar install.ps1."
+        )
 
 
 def build_ssl_context():
@@ -136,7 +221,15 @@ def build_ssl_context():
         "!aNULL:!eNULL:!MD5:!RC4:!3DES:!CBC:!RSA"
     )
     ctx.set_ecdh_curve("prime256v1")
-    ctx.load_cert_chain(certfile=str(CRT), keyfile=str(KEY))
+    try:
+        ctx.load_cert_chain(certfile=str(CRT), keyfile=str(KEY))
+    except ssl.SSLError:
+        # Ultima barrida: par corrupto/caducado/ilegible -> regenerar y reintentar.
+        print("[!] El par de certificados no cargo; regenerando...", file=sys.stderr)
+        _drop(CRT, KEY)
+        ensure_ecdsa_cert(force=True)
+        ctx.load_cert_chain(certfile=str(CRT), keyfile=str(KEY))
+    print(f"[i] TLS: certificado {CRT.name} + clave {KEY.name} (ECDSA P-256)", flush=True)
     ctx.options |= ssl.OP_NO_COMPRESSION
     ctx.options |= getattr(ssl, "OP_NO_RENEGOTIATION", 0)
     return ctx
@@ -239,10 +332,10 @@ def main():
     mimetypes.add_type("text/css", ".css")
     os.chdir(ROOT)
     httpd = DualProtocolServer((HOST, PORT), SecureHandler)
-    print(f"✔ Consola CB5-571 activa en https://0.0.0.0:{PORT}")
-    print("✔ Certificado ECDSA prime256v1 (P-256) · ecdsa-with-SHA384")
-    print("✔ TLS 1.3/1.2 · ECDHE-P256 · AES-256-GCM / CHACHA20-POLY1305")
-    print("✔ HSTS + CSP estricta + sin endpoints de escritura")
+    print(f"✔ Consola CB5-571 activa en https://0.0.0.0:{PORT}", flush=True)
+    print("✔ Certificado ECDSA prime256v1 (P-256) · ecdsa-with-SHA384", flush=True)
+    print("✔ TLS 1.3/1.2 · ECDHE-P256 · AES-256-GCM / CHACHA20-POLY1305", flush=True)
+    print("✔ HSTS + CSP estricta + sin endpoints de escritura", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
