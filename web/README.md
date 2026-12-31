@@ -8,7 +8,17 @@ Aplicación web autohospedada, colorida y sin dependencias para diagnosticar, de
 python3 web/server.py          # escucha en https://0.0.0.0:8443
 ```
 
-Requiere solo **Python 3.11 + OpenSSL** (para generar el certificado ECDSA P-256 si no existe). Sin `pip install`, sin `npm`, sin CDN.
+Requiere solo **Python 3.11 + OpenSSL** (para generar el certificado ECDSA P-256 si no existe). Si no hay `openssl` en `PATH`, `server.py` usa automáticamente el módulo Python `cryptography` como respaldo. Sin `npm`, sin CDN.
+
+### Windows (instalador automatizado)
+
+```powershell
+pwsh -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+`install.ps1` refresca `PATH` desde el Registro (necesario tras instalar OpenSSL con `winget`, porque ShiningLight no lo añade al `PATH`), crea el entorno virtual **`.vent`**, localiza `openssl.exe` en `PATH` o en las rutas habituales de ShiningLight/WinGet/Chocolatey/Scoop/Git/MSYS2 —y si no existe, usa o instala `cryptography`—, genera `certs/ec-p256.key` y `certs/ec-p256.crt` (ECDSA P-256 / SHA-384, permisos restringidos con `icacls`), y crea `start.bat` y `start.ps1`.
+
+Opciones: `-Python 3.12`, `-Port 8443`, `-Force` (regenera el certificado), `-NoVenv`, `-NoWinget`, `-Launch`.
 
 ## Asesoría de lenguajes
 
