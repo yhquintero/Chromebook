@@ -1,35 +1,40 @@
 #Requires -Version 5.1
 # =====================================================================
-# YUNA CONSOLE - Instalador Windows (PowerShell 5.1+ / PowerShell 7+)
+# YUNA CONSOLE - Instalador Windows (Windows PowerShell 5.1+ / pwsh 7+)
 # ASCII-only a proposito: evita ParserError por codificacion en WinPS 5.1
 # =====================================================================
-# - Refresca PATH desde el Registro (necesario tras winget / MSI: ShiningLight
-#   NO anade C:\Program Files\OpenSSL-Win64\bin al PATH y la sesion abierta
-#   tampoco se refresca sola).
-# - Localiza Python 3.12 (o el indicado con -Python) y crea .vent
+# - Descubre Python SIN depender del PATH (Registro, carpetas habituales y
+#   lanzador py), y descarta el alias del Microsoft Store
+#   (%LOCALAPPDATA%\Microsoft\WindowsApps\python.exe), que no es un
+#   interprete real y hace que "python --version" falle o mienta.
+# - Refresca PATH desde el Registro expandiendo %VARIABLES% (ShiningLight y
+#   el instalador de Python no actualizan la sesion PowerShell ya abierta).
 # - Localiza openssl.exe en PATH o rutas habituales; si no existe, usa o
-#   instala el modulo Python 'cryptography' (mismo certificado ECDSA P-256)
-# - Asegura requirements.txt vacio (solo stdlib: sin pip obligatorio, npm, CDN)
+#   instala el modulo Python 'cryptography' (mismo certificado ECDSA P-256).
+# - Crea el virtualenv .vent y asegura requirements.txt (solo stdlib).
 # - Genera certs\<CertName>-key.pem y <CertName>-cert.pem (ECDSA P-256,
-#   ecdsa-with-SHA384, SAN localhost / *.e2b.app / 127.0.0.1) si no existe,
-#   o con -Force
-# - Restringe la clave privada con icacls y crea start.bat / start.ps1
+#   ecdsa-with-SHA384, SAN localhost / *.e2b.app / 127.0.0.1) si no existe
+#   o con -Force, y restringe la clave con icacls.
+# - Crea start.bat y start.ps1 con rutas absolutas del interprete.
 #
 # Ejemplos
-#   pwsh -ExecutionPolicy Bypass -File .\install.ps1
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 -PythonPath "C:\Program Files\Python312\python.exe"
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Force -Launch
-#   pwsh -ExecutionPolicy Bypass -File .\install.ps1 -CertName ec-p256
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Python 3.13
 # =====================================================================
 
 [CmdletBinding()]
 param(
-    [string]$VenvDir    = '.vent',
-    [string]$CertDir    = 'certs',
-    [string]$CertName   = 'server',
-    [int]   $CertDays   = 3650,
-    [string]$CommonName = 'localhost',
-    [string]$Python     = '3.12',
-    [int]   $Port       = 8443,
+    [string]$VenvDir     = '.vent',
+    [string]$CertDir     = 'certs',
+    [string]$CertName    = 'server',
+    [int]   $CertDays    = 3650,
+    [string]$CommonName  = 'localhost',
+    [string]$Python      = '3.12',
+    [string]$PythonPath  = '',
+    [string]$OpenSSLPath = '',
+    [int]   $Port        = 8443,
     [switch]$Force,
     [switch]$NoVenv,
     [switch]$NoWinget,
@@ -43,7 +48,7 @@ function Ok($m)   { Write-Host "[+] $m" -ForegroundColor Green }
 function Warn($m) { Write-Host "[!] $m" -ForegroundColor Yellow }
 function Fail($m) { Write-Host "[x] $m" -ForegroundColor Red }
 
-# Join-Path seguro: devuelve $null si falta la raiz (evita errores con env vars vacias)
+# Join-Path seguro: devuelve $null si falta la raiz (env vars vacias)
 function Jp($a, $b) { if ($a) { Join-Path $a $b } }
 
 $root = if ($PSScriptRoot) { $PSScriptRoot }
@@ -60,69 +65,258 @@ try {
     Write-Host ''
 
     # -------------------------------------------------------------
-    # 0) Refrescar PATH desde el Registro
+    # 0) Refrescar PATH desde el Registro (expandiendo %VARIABLES%)
     # -------------------------------------------------------------
+    function Expand-PathList([string]$raw) {
+        if (-not $raw) { return @() }
+        $out = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($p in ($raw -split ';')) {
+            if (-not $p) { continue }
+            $t = $p.Trim()
+            if (-not $t) { continue }
+            try { $t = [Environment]::ExpandEnvironmentVariables($t) } catch { }
+            $t = $t.Trim().TrimEnd('\')
+            if ($t) { $out.Add($t) }
+        }
+        if ($out.Count -eq 0) { return @() }
+        return @($out.ToArray() | Select-Object -Unique)
+    }
+
     function Refresh-PathFromRegistry {
-        $machine  = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+        $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-        $combined = @($machine, $userPath, $env:PATH) -join ';'
-        $list = $combined -split ';' |
-            Where-Object { $_ -and ($_.Trim() -ne '') } |
-            ForEach-Object { $_.Trim().TrimEnd('\') } |
-            Select-Object -Unique
-        $env:PATH = ($list -join [IO.Path]::PathSeparator)
+        $list = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($p in (Expand-PathList $machine)) { $list.Add($p) }
+        foreach ($p in (Expand-PathList $userPath)) { $list.Add($p) }
+        foreach ($p in (Expand-PathList $env:PATH)) { $list.Add($p) }
+        if ($list.Count -eq 0) { return }
+        $env:PATH = (@($list.ToArray() | Select-Object -Unique) -join [IO.Path]::PathSeparator)
     }
 
     Step 'Refrescando PATH desde el Registro (Machine + User)...'
     Refresh-PathFromRegistry
 
     # -------------------------------------------------------------
-    # 1) Python
+    # 1) Python: descubrimiento sin depender del PATH
     # -------------------------------------------------------------
-    Step "Localizando Python $Python..."
+    #  El alias del Microsoft Store (WindowsApps\python.exe) intercepta
+    #  'python' y 'python3' aunque Python este instalado en Program Files.
+    #  Por eso se excluye explicitamente y se busca por otras vias.
+    $probeCode = 'import sys; print(sys.executable + "|" + ".".join(map(str, sys.version_info[:3])))'
 
-    $pyExe    = $null
-    $pyPrefix = @()
-    $pyVer    = ''
-    $probe    = 'import sys; print(sys.executable + "|" + ".".join(map(str, sys.version_info[:3])))'
-
-    $pyCandidates = @(
-        @{ Exe = 'py';            Prefix = @("-$Python") },
-        @{ Exe = 'py';            Prefix = @('-3') },
-        @{ Exe = "python$Python"; Prefix = @() },
-        @{ Exe = 'python3';       Prefix = @() },
-        @{ Exe = 'python';        Prefix = @() }
-    )
-    foreach ($c in $pyCandidates) {
-        if (-not (Get-Command $c.Exe -ErrorAction SilentlyContinue)) { continue }
-        $pre = $c.Prefix
-        $out = ''
-        try { $out = (& $c.Exe @pre -c $probe 2>$null) -join '' } catch { $out = '' }
-        if (-not $out) { continue }
-        $bits = "$out".Trim() -split '\|'
-        if ($bits.Count -ge 2 -and (Test-Path -LiteralPath $bits[0])) {
-            $pyExe    = $bits[0]
-            $pyPrefix = $c.Prefix
-            $pyVer    = $bits[1]
-            Ok ("{0} {1} -> Python {2}" -f $c.Exe, (($c.Prefix) -join ' '), $pyVer)
-            break
+    function Probe-PythonExe([string]$exe, [string]$code) {
+        if (-not $exe) { return $null }
+        if (-not (Test-Path -LiteralPath $exe)) { return $null }
+        if ($exe -match '(?i)\\WindowsApps\\') { return $null }
+        if ($exe -match '(?i)\\Microsoft\\.StoreApp\\') { return $null }
+        $o = ''
+        try { $o = (& $exe -c $code 2>$null) -join '' } catch { return $null }
+        if ($LASTEXITCODE -ne 0) { return $null }
+        $b = "$o".Trim() -split '\|'
+        if ($b.Count -lt 2) { return $null }
+        if ($b[1] -notmatch '^(\d+)\.(\d+)(?:\.(\d+))?') { return $null }
+        $maj = [int]$Matches[1]
+        $min = [int]$Matches[2]
+        $pat = 0
+        if ($Matches[3]) { $pat = [int]$Matches[3] }
+        return @{
+            Exe     = $b[0].Trim()
+            Version = ($maj.ToString() + '.' + $min.ToString() + '.' + $pat.ToString())
+            M       = $maj
+            N       = $min
+            P       = $pat
         }
     }
-    if (-not $pyExe) {
-        Fail "Python $Python no encontrado. Descargalo de https://www.python.org/downloads/ y marca 'Add python.exe to PATH'."
+
+    function Get-PythonFromRegistry {
+        $list = New-Object 'System.Collections.Generic.List[string]'
+        $roots = @(
+            'HKLM:\SOFTWARE\Python\PythonCore',
+            'HKLM:\SOFTWARE\WOW6432Node\Python\PythonCore',
+            'HKCU:\SOFTWARE\Python\PythonCore',
+            'HKCU:\SOFTWARE\WOW6432Node\Python\PythonCore'
+        )
+        foreach ($r in $roots) {
+            if (-not (Test-Path $r)) { continue }
+            $tags = @(Get-ChildItem $r -ErrorAction SilentlyContinue)
+            foreach ($tag in $tags) {
+                $ip = Join-Path $tag.PSPath 'InstallPath'
+                if (-not (Test-Path $ip)) { continue }
+                try {
+                    $item = Get-Item $ip -ErrorAction Stop
+                    $def = $item.GetValue('')
+                    if ($def) { $list.Add((Join-Path ("$def".TrimEnd('\')) 'python.exe')) }
+                    $ep = $item.GetValue('ExecutablePath')
+                    if ($ep) { $list.Add("$ep") }
+                } catch { }
+            }
+        }
+        return $list
+    }
+
+    function Get-PythonFromDirs {
+        $list = New-Object 'System.Collections.Generic.List[string]'
+        $bases = @(
+            $env:ProgramFiles,
+            ${env:ProgramFiles(x86)},
+            $env:LOCALAPPDATA,
+            (Jp $env:LOCALAPPDATA 'Programs\Python'),
+            $env:USERPROFILE,
+            $env:SystemDrive
+        )
+        foreach ($base in $bases) {
+            if (-not $base -or -not (Test-Path -LiteralPath $base)) { continue }
+            $dirs = @(Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue |
+                      Where-Object { $_.Name -match '(?i)^Python ?3' })
+            foreach ($d in $dirs) {
+                $list.Add((Join-Path $d.FullName 'python.exe'))
+                $list.Add((Join-Path $d.FullName 'python\python.exe'))
+            }
+        }
+        return $list
+    }
+
+    function Get-PythonFromLauncher {
+        $list = New-Object 'System.Collections.Generic.List[string]'
+        $py = @(Get-Command py -ErrorAction SilentlyContinue)
+        if ($py.Count -eq 0) { return $list }
+        $o = ''
+        try { $o = (& $py[0].Source --list-paths 2>$null) -join "`n" } catch { $o = '' }
+        if (-not $o) { try { $o = (& $py[0].Source -0p 2>$null) -join "`n" } catch { $o = '' } }
+        foreach ($m in [regex]::Matches($o, '[A-Za-z]:[^|"<>\r\n]*?python\.exe')) {
+            $list.Add($m.Value.Trim())
+        }
+        return $list
+    }
+
+    function Get-PythonFromPath {
+        $list = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($name in @('python3.12', 'python3', 'python', 'py')) {
+            foreach ($c in @(Get-Command $name -ErrorAction SilentlyContinue)) {
+                if ($c.Source) { $list.Add($c.Source) }
+            }
+        }
+        return $list
+    }
+
+    # -Python puede ser una version ('3.12') o una ruta; -PythonPath fuerza la ruta
+    $wantMaj = 3
+    $wantMin = -1
+    $wantTag = '3'
+    $reqVer  = '3.12'
+    $explicit = $PythonPath
+    if (-not $explicit -and ($Python -match '\\' -or $Python -match '(?i)python(\.exe)?$')) {
+        $explicit = $Python
+    }
+    if ($Python -match '^(\d+)\.(\d+)$') {
+        $wantMaj = [int]$Matches[1]
+        $wantMin = [int]$Matches[2]
+        $wantTag = "$wantMaj.$wantMin"
+        $reqVer  = $wantTag
+    } elseif ($Python -match '^(\d+)$') {
+        $wantMaj = [int]$Matches[1]
+        $wantTag = "$wantMaj"
+        $reqVer  = $wantTag
+    }
+    if ($explicit) { Step "Interprete indicado por el usuario: $explicit" }
+
+    Step "Localizando Python $Python (sin depender del PATH)..."
+
+    $pool = New-Object 'System.Collections.Generic.List[string]'
+    if ($explicit) { $pool.Add($explicit) }
+    foreach ($x in (Get-PythonFromRegistry))   { $pool.Add($x) }
+    foreach ($x in (Get-PythonFromDirs))       { $pool.Add($x) }
+    foreach ($x in (Get-PythonFromLauncher))   { $pool.Add($x) }
+    foreach ($x in (Get-PythonFromPath))       { $pool.Add($x) }
+
+    $good = New-Object 'System.Collections.Generic.List[object]'
+    $seen = @{}
+    $skippedAlias = $false
+    foreach ($exe in $pool) {
+        if (-not $exe) { continue }
+        if ($exe -match '(?i)\\WindowsApps\\') { $skippedAlias = $true; continue }
+        $key = "$exe".ToLower()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $info = Probe-PythonExe $exe $probeCode
+        if ($info) { $good.Add($info) }
+    }
+
+    $sel = $null
+    $exact = @($good | Where-Object { $_.M -eq $wantMaj -and ($wantMin -lt 0 -or $_.N -eq $wantMin) })
+    if ($exact.Count -gt 0) { $sel = $exact[0] }
+    else {
+        $compat = @($good | Where-Object { $_.M -ge 3 -and $_.N -ge 9 } |
+                    Sort-Object -Property @{Expression='M';Descending=$true},
+                                    @{Expression='N';Descending=$true})
+        if ($compat.Count -gt 0) { $sel = $compat[0] }
+    }
+
+    # Ultima alternativa: instalar Python con winget (no interactivo)
+    if (-not $sel -and -not $NoWinget -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+        Warn "Python $Python no esta instalado. Intentando instalarlo con winget..."
+        try {
+            & winget install --id ("Python.Python." + $reqVer) --exact `
+                --accept-source-agreements --accept-package-agreements --silent 2>&1 | Out-Host
+        } catch {
+            Warn ("winget devolvio: {0}" -f $_.Exception.Message)
+        }
+        Refresh-PathFromRegistry
+        $pool2 = New-Object 'System.Collections.Generic.List[string]'
+        if ($explicit) { $pool2.Add($explicit) }
+        foreach ($x in (Get-PythonFromRegistry)) { $pool2.Add($x) }
+        foreach ($x in (Get-PythonFromDirs))     { $pool2.Add($x) }
+        foreach ($x in (Get-PythonFromLauncher)) { $pool2.Add($x) }
+        foreach ($x in (Get-PythonFromPath))     { $pool2.Add($x) }
+        foreach ($exe in $pool2) {
+            if (-not $exe -or $exe -match '(?i)\\WindowsApps\\') { continue }
+            $info = Probe-PythonExe $exe $probeCode
+            if ($info -and $info.M -eq $wantMaj -and ($wantMin -lt 0 -or $info.N -eq $wantMin)) { $sel = $info; break }
+            if ($info -and -not $sel) { $sel = $info }
+        }
+    }
+
+    if (-not $sel) {
+        Fail "Python $Python no encontrado en el Registro, ni en Program Files, ni con el lanzador 'py'."
+        $exist = @($pool | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 6)
+        if ($exist.Count -gt 0) {
+            Warn 'Rutas que existen pero no son un interprete utilizable:'
+            foreach ($e in $exist) { Warn ("   {0}" -f $e) }
+        }
+        if ($skippedAlias) {
+            Warn "Se ignoro el alias del Microsoft Store (WindowsApps\\python.exe): no es un interprete real."
+            Warn "Opcion A: desactiva 'Alias de aplicacion de ejecucion de Python' en Configuracion > Aplicaciones."
+        }
+        Warn "Opciones:"
+        Warn ("  1) Indica la ruta exacta: .\install.ps1 -PythonPath 'C:\Program Files\Python312\python.exe'")
+        Warn "  2) Crea el venv a mano:  & 'C:\Program Files\Python312\python.exe' -m venv .vent"
+        Warn ("  3) winget install --id Python.Python." + $reqVer + " --exact")
+        Warn ("  4) Ejecuta este script en una ventana NUEVA de PowerShell para heredar el PATH actualizado.")
         exit 1
+    }
+
+    $pyExe = $sel.Exe
+    if ($wantMin -ge 0 -and ($sel.M -ne $wantMaj -or $sel.N -ne $wantMin)) {
+        Warn ("No se encontro Python {0}; se usara Python {1} -> {2}" -f $reqVer, $sel.Version, $pyExe)
+    } else {
+        Ok ("Python {0} -> {1}" -f $sel.Version, $pyExe)
     }
 
     # -------------------------------------------------------------
     # 2) OpenSSL (PATH + rutas conocidas + winget + cryptography)
     # -------------------------------------------------------------
     function Find-OpenSSL {
-        $cmd = Get-Command openssl -ErrorAction SilentlyContinue
-        if ($cmd) {
+        if ($OpenSSLPath -and (Test-Path -LiteralPath $OpenSSLPath)) {
             $v = ''
-            try { $v = (& $cmd.Source version 2>$null) -join '' } catch { $v = '' }
+            try { $v = (& $OpenSSLPath version 2>$null) -join '' } catch { $v = '' }
+            if ($v) { return @{ Exe = $OpenSSLPath; Version = ("$v".Trim() -split '\s+')[0] } }
+        }
+        $cmd = @(Get-Command openssl -ErrorAction SilentlyContinue)
+        if ($cmd.Count -gt 0) {
+            $v = ''
+            try { $v = (& $cmd[0].Source version 2>$null) -join '' } catch { $v = '' }
             if ($LASTEXITCODE -eq 0 -and $v) {
-                return @{ Exe = $cmd.Source; Version = ("$v".Trim() -split '\s+')[0] }
+                return @{ Exe = $cmd[0].Source; Version = ("$v".Trim() -split '\s+')[0] }
             }
         }
 
@@ -131,7 +325,7 @@ try {
         $local = $env:LOCALAPPDATA
         $pgd   = $env:ProgramData
 
-        $cands = New-Object System.Collections.Generic.List[string]
+        $cands = New-Object 'System.Collections.Generic.List[string]'
         $cands.Add((Jp $pf    'OpenSSL-Win64\bin\openssl.exe'))
         $cands.Add((Jp $pf    'OpenSSL-Win32\bin\openssl.exe'))
         $cands.Add((Jp $pf    'OpenSSL\bin\openssl.exe'))
@@ -147,8 +341,8 @@ try {
         $cands.Add('C:\msys64\usr\bin\openssl.exe')
         $cands.Add('C:\msys64\mingw64\bin\openssl.exe')
         $cands.Add('C:\openssl\bin\openssl.exe')
+        $cands.Add('C:\Program Files\OpenSSL-Win64\bin\openssl.exe')
 
-        # Carpetas OpenSSL* bajo Program Files (p. ej. OpenSSL-Win64, OpenSSL_v3)
         foreach ($base in @($pf, $pf86)) {
             if (-not $base -or -not (Test-Path -LiteralPath $base)) { continue }
             $dirs = @(Get-ChildItem -LiteralPath $base -Directory -Filter 'OpenSSL*' -ErrorAction SilentlyContinue)
@@ -216,13 +410,12 @@ try {
             Warn "'$VenvDir' ya existe; no se recrea."
             $pyExe = $venvPy
         } else {
-            $venvArgs = @($pyPrefix) + @('-m', 'venv', $VenvDir)
-            try { & $pyExe @venvArgs 2>&1 | Out-Null } catch { Warn ("venv: {0}" -f $_.Exception.Message) }
+            try { & $pyExe -m venv $VenvDir 2>&1 | Out-Null } catch { Warn ("venv: {0}" -f $_.Exception.Message) }
             if ($venvPy -and (Test-Path -LiteralPath $venvPy)) {
                 Ok "Venv creado en '$VenvDir'."
                 $pyExe = $venvPy
             } else {
-                Warn 'No se pudo crear el venv; se usara el Python del sistema.'
+                Warn 'No se pudo crear el venv; se usara el interprete base.'
             }
         }
     } else {
@@ -261,8 +454,10 @@ try {
         Warn "Certificado ya presente en '$CertDir'; no se regenera (usa -Force)."
     } else {
         Step 'Generando clave privada ECDSA NIST P-256 (prime256v1)...'
-        $names = @($CommonName, 'localhost') | Where-Object { $_ } | Select-Object -Unique
-        $san = 'subjectAltName=' + (($names | ForEach-Object { 'DNS:' + $_ }) -join ',') + ',DNS:*.e2b.app,IP:127.0.0.1'
+        $dns = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($d in @($CommonName, 'localhost')) { if ($d -and -not $dns.Contains($d)) { $dns.Add($d) } }
+        $dns.Add('*.e2b.app')
+        $san = 'subjectAltName=' + ((@($dns | ForEach-Object { 'DNS:' + $_ }) + @('IP:127.0.0.1')) -join ',')
         $ku  = 'keyUsage=digitalSignature,keyEncipherment,keyAgreement'
         $eku = 'extendedKeyUsage=serverAuth'
         $dn  = '/CN=' + $CommonName + '/O=Arena Local Security/C=US'
@@ -274,18 +469,19 @@ try {
                 '-addext', $san, '-addext', $ku, '-addext', $eku,
                 '-keyout', $keyPath, '-out', $certPath
             )
-            $out = ''
-            try { $out = (& $ssl.Exe @sslArgs 2>$null) -join "`n" } catch { $out = $_.Exception.Message }
+            try { $null = (& $ssl.Exe @sslArgs 2>$null) } catch { }
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $keyPath)) {
-                # Fallback para OpenSSL < 1.1.1 (sin -addext)
-                Warn 'Reintentando sin -addext (OpenSSL antiguo)...'
+                Warn 'Reintentando sin -addext (OpenSSL < 1.1.1)...'
                 $sslArgs = @(
                     'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
                     '-nodes', '-days', "$CertDays", '-subj', ('/CN=' + $CommonName),
                     '-keyout', $keyPath, '-out', $certPath
                 )
-                try { $out = (& $ssl.Exe @sslArgs 2>$null) -join "`n" } catch { $out = $_.Exception.Message }
-                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $keyPath)) { Fail 'Error generando certificado con openssl.exe.'; exit 1 }
+                try { $null = (& $ssl.Exe @sslArgs 2>$null) } catch { }
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $keyPath)) {
+                    Fail 'Error generando certificado con openssl.exe.'
+                    exit 1
+                }
                 Warn 'Certificado generado SIN SANs (OpenSSL < 1.1.1).'
             }
         } else {
@@ -340,7 +536,7 @@ print("[+] Certificado ECDSA P-256 generado con cryptography")
                 try { $out = (& $pyExe $tmpPy $keyPath $certPath $CommonName "$CertDays" 2>&1) -join "`n" } catch { $out = $_.Exception.Message }
                 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $keyPath)) {
                     Fail 'Error generando certificado con cryptography.'
-                    Fail ("Detalle: " + ($out -replace "`r?`n", ' | '))
+                    Fail ('Detalle: ' + (($out -split "`n") -join ' | '))
                     exit 1
                 }
             } finally {
@@ -368,15 +564,15 @@ print("[+] Certificado ECDSA P-256 generado con cryptography")
     }
 
     # -------------------------------------------------------------
-    # 6) Lanzadores start.bat / start.ps1
+    # 6) Lanzadores start.bat / start.ps1 (ruta absoluta del interprete)
     # -------------------------------------------------------------
     $bat = '@echo off' + "`r`n" +
            'cd /d "%~dp0"' + "`r`n" +
            'set PORT=' + $Port + "`r`n" +
-           'if exist "' + $VenvDir + '\Scripts\python.exe" (' + "`r`n" +
-           '    "' + $VenvDir + '\Scripts\python.exe" server.py' + "`r`n" +
+           'if exist "' + $pyExe + '" (' + "`r`n" +
+           '    "' + $pyExe + '" server.py' + "`r`n" +
            ') else (' + "`r`n" +
-           '    py -' + $Python + ' server.py' + "`r`n" +
+           '    py -' + $wantTag + ' server.py' + "`r`n" +
            ')' + "`r`n" +
            'pause'
     Set-Content -LiteralPath (Join-Path $root 'start.bat') -Value $bat -Encoding ASCII
@@ -384,32 +580,28 @@ print("[+] Certificado ECDSA P-256 generado con cryptography")
     $ps1 = "`$ErrorActionPreference = 'Stop'" + "`r`n" +
            'Set-Location -LiteralPath (Split-Path -Parent $MyInvocation.MyCommand.Path)' + "`r`n" +
            "`$env:PORT = '" + $Port + "'" + "`r`n" +
-           'if (Test-Path -LiteralPath ".\' + $VenvDir + '\Scripts\python.exe") {' + "`r`n" +
-           '    & ".\' + $VenvDir + '\Scripts\python.exe" server.py' + "`r`n" +
-           '} else {' + "`r`n" +
-           '    & py -' + $Python + ' server.py' + "`r`n" +
-           '}'
+           '$exe = ' + ("'" + $pyExe + "'") + "`r`n" +
+           'if (-not (Test-Path -LiteralPath $exe)) { $exe = $null }' + "`r`n" +
+           'if ($exe) { & $exe server.py } else { & py -' + $wantTag + ' server.py }'
     Set-Content -LiteralPath (Join-Path $root 'start.ps1') -Value $ps1 -Encoding ASCII
-    Ok "Lanzadores creados: start.bat y start.ps1 (puerto $Port)"
+    Ok ("Lanzadores creados: start.bat y start.ps1 (puerto " + $Port + ")")
 
     # -------------------------------------------------------------
     # 7) Verificacion y resumen
     # -------------------------------------------------------------
-    Step 'Verificando certificado...'
-    $pyCheck = "import ssl;c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.load_cert_chain(r'$certPath',r'$keyPath');print('[+] Certificado ECDSA valido para TLS (Python ssl)')"
-    try {
-        $res = (& $pyExe -c $pyCheck 2>&1) -join "`n"
-        if ($LASTEXITCODE -eq 0) { Ok ("$res") } else { Fail ('El certificado no cargo: ' + $res) }
-    } catch {
-        Warn 'No se pudo verificar el certificado con Python ssl.'
-    }
+    Step 'Verificando certificado con la libreria TLS de Python...'
+    $pyCheck = "import ssl;c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.load_cert_chain(r'$certPath',r'$keyPath');print('Certificado ECDSA valido para TLS (Python ssl)')"
+    $res = ''
+    try { $res = (& $pyExe -c $pyCheck 2>&1) -join "`n" } catch { $res = $_.Exception.Message }
+    if ($LASTEXITCODE -eq 0) { Ok $res } else { Fail ('El certificado no cargo: ' + $res) }
+
     if ($ssl) {
         $txt = ''
         try { $txt = (& $ssl.Exe x509 -in $certPath -noout -text 2>$null) -join "`n" } catch { $txt = '' }
-        if ($txt -match '(?m)^\s*Signature Algorithm:\s*(\S+)')       { $sigAlg = $Matches[1] } else { $sigAlg = '?' }
-        if ($txt -match '(?m)^\s*Public Key Algorithm:\s*(\S+)')      { $pubAlg  = $Matches[1] } else { $pubAlg  = '?' }
-        if ($txt -match '(?m)^\s*ASN1 OID:\s*(\S+)')                  { $crv     = $Matches[1] } else { $crv     = '?' }
-        Ok ("openssl: $pubAlg / $crv / $sigAlg")
+        if ($txt -match '(?m)^\s*Signature Algorithm:\s*(\S+)')  { $sigAlg = $Matches[1] } else { $sigAlg = '?' }
+        if ($txt -match '(?m)^\s*Public Key Algorithm:\s*(\S+)') { $pubAlg = $Matches[1] } else { $pubAlg = '?' }
+        if ($txt -match '(?m)^\s*ASN1 OID:\s*(\S+)')             { $crv = $Matches[1] } else { $crv = '?' }
+        Ok ("openssl x509: $pubAlg / $crv / $sigAlg")
     }
 
     Write-Host ''

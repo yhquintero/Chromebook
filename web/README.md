@@ -8,19 +8,23 @@ Aplicación web autohospedada, colorida y sin dependencias para diagnosticar, de
 python3 web/server.py          # escucha en https://0.0.0.0:8443
 ```
 
-Requiere solo **Python 3.11 + OpenSSL** (para generar el certificado ECDSA P-256 si no existe). Si no hay `openssl` en `PATH`, `server.py` usa automáticamente el módulo Python `cryptography` como respaldo. Sin `npm`, sin CDN.
+Requiere solo **Python 3.12 + OpenSSL** (para generar el certificado ECDSA P-256 si no existe). Si no hay `openssl` en `PATH`, `server.py` usa automáticamente el módulo Python `cryptography` como respaldo. Sin `npm`, sin CDN.
 
 ### Windows (instalador automatizado)
 
 ```powershell
-pwsh -ExecutionPolicy Bypass -File .\install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1   # o pwsh si usas PowerShell 7
 ```
 
-`install.ps1` refresca `PATH` desde el Registro (necesario tras instalar OpenSSL con `winget`, porque **ShiningLight no añade `C:\Program Files\OpenSSL-Win64\bin` al `PATH`** y `winget` no refresca la sesión abierta), crea el entorno virtual **`.vent`**, asegura `requirements.txt` (vacío, solo stdlib), localiza `openssl.exe` en `PATH` o en las rutas habituales de ShiningLight/WinGet/Chocolatey/Scoop/Git/MSYS2 —y si no existe, usa o instala `cryptography`—, genera `certs/server-key.pem` y `certs/server-cert.pem` (ECDSA P-256 / SHA-384, SAN `localhost`/`*.e2b.app`/`127.0.0.1`, ACL restringida con `icacls`), y crea `start.bat` y `start.ps1`.
+`install.ps1` **no depende del `PATH` para encontrar Python**: lo descubre en el Registro (`HKLM/HKCU\SOFTWARE\Python\PythonCore\*\InstallPath`), en las carpetas habituales (`C:\Program Files\Python312`, `%LOCALAPPDATA%\Programs\Python\Python3xx`, `C:\Python3xx`), con el lanzador `py --list-paths` y, por último, en el `PATH` ya **refrescado y expandido** desde el Registro (`%USERPROFILE%` y compañía). Descarta el **alias del Microsoft Store** (`%LOCALAPPDATA%\Microsoft\WindowsApps\python.exe`), que no es un intérprete real y es la causa habitual de «Python no encontrado» aunque `C:\Program Files\Python312` esté instalado y en el `PATH`.
+
+Para OpenSSL hace lo mismo: `PATH` + rutas de ShiningLight/WinGet/Chocolatey/Scoop/Git/MSYS2, y si no existe usa o instala el módulo `cryptography` para generar **el mismo certificado ECDSA P-256** sin `openssl.exe`. Además crea el entorno virtual **`.vent`**, asegura `requirements.txt` (vacío, solo stdlib), genera `certs/server-key.pem` y `certs/server-cert.pem` (ECDSA P-256 / SHA-384, SAN `localhost`/`*.e2b.app`/`127.0.0.1`, ACL restringida con `icacls`) y escribe `start.bat` / `start.ps1` con la **ruta absoluta** del intérprete resuelto.
 
 `server.py` detecta automáticamente tanto `certs/server-*.pem` como `certs/ec-p256.*`.
 
-Opciones: `-Python 3.12`, `-Port 8443`, `-VenvDir .vent`, `-CertName server`, `-CertDays 3650`, `-CommonName localhost`, `-Force` (regenera el certificado), `-NoVenv`, `-NoWinget`, `-Launch`.
+Opciones: `-Python 3.12`, `-PythonPath C:\Program Files\Python312\python.exe`, `-OpenSSLPath ...`, `-Port 8443`, `-VenvDir .vent`, `-CertName server`, `-CertDays 3650`, `-CommonName localhost`, `-Force` (regenera el certificado), `-NoVenv`, `-NoWinget`, `-Launch`.
+
+Si quieres dejar de pagar el peaje del alias del Store: **Configuración → Aplicaciones → Configuración avanzada de aplicaciones → «Alias de aplicación de ejecución de Python»** → desactivar.
 
 > **Importante:** `install.ps1` se mantiene deliberadamente en **ASCII puro y sin bloques de comentario `<# ... #>`**. Windows PowerShell 5.1 lee los ficheros sin BOM con la codepage ANSI del sistema; si aparecen tildes o `·` dentro de la ayuda commentada, el analizador puede cerrar el bloque antes de tiempo y producir errores del tipo `ParserError: Falta la expresión después del operador unario "-"`.
 
