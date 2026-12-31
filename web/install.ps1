@@ -38,6 +38,7 @@ param(
     [switch]$Force,
     [switch]$NoVenv,
     [switch]$NoWinget,
+    [switch]$NoTrustCA,
     [switch]$Launch
 )
 
@@ -477,6 +478,28 @@ try {
     }
 
     # -------------------------------------------------------------
+    # 3b) El interprete FINAL debe poder emitir el certificado
+    #     (si no hay openssl.exe hace falta 'cryptography' en ESTE python,
+    #     que tras el paso 3 es el del .vent, no el del sistema)
+    # -------------------------------------------------------------
+    if (-not $ssl) {
+        Step 'Verificando cryptography en el interprete que usara server.py...'
+        $canCrypto = $false
+        try { & $pyExe -c 'import cryptography' 2>$null; $canCrypto = ($LASTEXITCODE -eq 0) } catch { $canCrypto = $false }
+        if (-not $canCrypto) {
+            Step 'Instalando cryptography en el interprete seleccionado...'
+            try { & $pyExe -m pip install --quiet --disable-pip-version-check cryptography 2>&1 | Out-Host } catch { Warn 'pip devolvio error.' }
+            try { & $pyExe -c 'import cryptography' 2>$null; $canCrypto = ($LASTEXITCODE -eq 0) } catch { $canCrypto = $false }
+        }
+        if (-not $canCrypto) {
+            Fail ('No hay openssl.exe ni cryptography en ' + $pyExe)
+            Fail 'Prueba sin winget (-NoWinget) o instala OpenSSL y reintentalo.'
+            exit 1
+        }
+        Ok 'cryptography disponible en el interprete seleccionado.'
+    }
+
+    # -------------------------------------------------------------
     # 4) requirements.txt (vacio: solo stdlib)
     # -------------------------------------------------------------
     Step 'Asegurando requirements.txt...'
@@ -496,19 +519,26 @@ try {
     }
 
     # -------------------------------------------------------------
-    # 5) Certificado ECDSA P-256 (SHA-384 + SAN)
+    # 5) CA local + certificado ECDSA P-256 emitido por ella
     # -------------------------------------------------------------
-    Step 'Verificando certificado ECDSA P-256...'
+    #  La criptografia se delega en 'python server.py --setup-cert': unica fuente
+    #  de verdad, y ya sabe (a) usar openssl.exe o el modulo cryptography, (b) ver
+    #  y re-crear un par roto (KEY_VALUES_MISMATCH) y (c) escribir la cadena
+    #  hoja+CA que el navegador necesita para mostrar el candado.
+    Step 'Preparando CA local y certificado ECDSA P-256...'
     $certDirAbs = Join-Path $root $CertDir
     if (-not (Test-Path -LiteralPath $certDirAbs)) { New-Item -ItemType Directory -Path $certDirAbs -Force | Out-Null }
-    $keyPath  = Join-Path $certDirAbs ($CertName + '-key.pem')
-    $certPath = Join-Path $certDirAbs ($CertName + '-cert.pem')
+    $keyPath   = Join-Path $certDirAbs ($CertName + '-key.pem')
+    $certPath  = Join-Path $certDirAbs ($CertName + '-cert.pem')
+    $caPath    = Join-Path $certDirAbs 'yuna-ca.pem'
+    $caKeyPath = Join-Path $certDirAbs 'yuna-ca-key.pem'
+    $caCN      = 'YUNA Local CA'
 
     # Que los dos ficheros EXISTAN no prueba que sean el par correcto: un
-    # instalador interrumpido deja clave nueva + certificado viejo y el
-    # servidor revienta con  ssl.SSLError: [X509: KEY_VALUES_MISMATCH].
-    # Se verifica cargando el par en ssl.SSLContext mediante un .py temporal
-    # (las comillas dobles dentro de 'python -c' rompen argv en Windows).
+    # instalador interrumpido deja clave nueva + certificado viejo y el servidor
+    # revienta con ssl.SSLError: [X509: KEY_VALUES_MISMATCH]. Se verifica cargando
+    # el par en ssl.SSLContext mediante un .py temporal (las comillas dobles
+    # dentro de 'python -c' rompen argv en Windows).
     function Test-CertPair([string]$cfile, [string]$kfile) {
         if (-not (Test-Path -LiteralPath $cfile)) { return $false }
         if (-not (Test-Path -LiteralPath $kfile)) { return $false }
@@ -531,140 +561,61 @@ try {
         return $true
     }
 
-    $pairExists = (Test-Path -LiteralPath $keyPath) -and (Test-Path -LiteralPath $certPath)
-    $pairOk = Test-CertPair $certPath $keyPath
-    if ($pairOk -and $ssl) {
-        # Segunda comprobacion independiente de Python: clave y certificado deben
-        # tener la MISMA clave publica. Se comparan ficheros PEM, nunca binario
-        # por stdout, porque PowerShell degrada los bytes de un comando nativo.
-        $pubK = Join-Path $tmpBase 'yuna_pub_key.pem'
-        $pubC = Join-Path $tmpBase 'yuna_pub_crt.pem'
-        try { $null = (& $ssl.Exe pkey -in $keyPath -pubout -out $pubK 2>$null) } catch { }
-        try { $null = (& $ssl.Exe x509 -in $certPath -pubkey -noout -out $pubC 2>$null) } catch { }
-        if ((Test-Path -LiteralPath $pubK) -and (Test-Path -LiteralPath $pubC)) {
-            $hk = (Get-FileHash -LiteralPath $pubK -Algorithm SHA256).Hash
-            $hc = (Get-FileHash -LiteralPath $pubC -Algorithm SHA256).Hash
-            if ($hk -ne $hc) {
-                Warn 'openssl: la clave publica del .pem y del .crt difieren; se regenera el par.'
-                $pairOk = $false
-            } else {
-                Ok 'openssl: clave y certificado comparten clave publica (prime256v1).'
-            }
-        }
-        Remove-Item -LiteralPath ($pubK, $pubC) -Force -ErrorAction SilentlyContinue
+    # La hoja debe venir acompanada de la CA (2 bloques PEM) o el navegador no
+    # puede armar la cadena y seguira con NET::ERR_CERT_AUTHORITY_INVALID.
+    function Has-CaChain([string]$cfile) {
+        if (-not (Test-Path -LiteralPath $cfile)) { return $false }
+        $txt = ''
+        try { $txt = Get-Content -LiteralPath $cfile -Raw } catch { return $false }
+        return ([regex]::Matches($txt, 'BEGIN CERTIFICATE').Count -ge 2)
     }
 
-    if ((-not $Force) -and $pairExists -and $pairOk) {
-        Warn "Certificado ya presente y coherente con su clave; no se regenera (usa -Force)."
+    $pairOk = Test-CertPair $certPath $keyPath
+    if ($pairOk -and (Test-Path -LiteralPath $caPath) -and -not (Has-CaChain $certPath)) {
+        Warn 'El certificado es autofirmado (no trae la cadena de la CA local): se re-emite.'
+        $pairOk = $false
+    }
+
+    if ((-not $Force) -and $pairOk -and (Test-Path -LiteralPath $caPath)) {
+        Ok 'CA y certificado ya presentes, coherentes y con cadena: no se regeneran (-Force).'
     } else {
-        if ($Force) {
-            Step 'Regeneracion forzada (-Force)...'
-        } elseif ($pairExists) {
-            Warn 'Clave y certificado existentes NO forman un par coherente (KEY_VALUES_MISMATCH).'
-            Warn 'Se regeneran ambos ficheros.'
-        }
+        if ($Force) { Step 'Regeneracion forzada (-Force)...' }
         Remove-Item -LiteralPath $certPath -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $keyPath -Force -ErrorAction SilentlyContinue
-        Step 'Generando clave privada ECDSA NIST P-256 (prime256v1)...'
-        $dns = New-Object 'System.Collections.Generic.List[string]'
-        foreach ($d in @($CommonName, 'localhost')) { if ($d -and -not $dns.Contains($d)) { $dns.Add($d) } }
-        $dns.Add('*.e2b.app')
-        $san = 'subjectAltName=' + ((@($dns | ForEach-Object { 'DNS:' + $_ }) + @('IP:127.0.0.1')) -join ',')
-        $ku  = 'keyUsage=digitalSignature,keyEncipherment,keyAgreement'
-        $eku = 'extendedKeyUsage=serverAuth'
-        $dn  = '/CN=' + $CommonName + '/O=Arena Local Security/C=US'
-
-        if ($ssl) {
-            $sslArgs = @(
-                'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
-                '-nodes', '-sha384', '-days', "$CertDays", '-subj', $dn,
-                '-addext', $san, '-addext', $ku, '-addext', $eku,
-                '-keyout', $keyPath, '-out', $certPath
-            )
-            try { $null = (& $ssl.Exe @sslArgs 2>$null) } catch { }
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $keyPath)) {
-                Warn 'Reintentando sin -addext (OpenSSL < 1.1.1)...'
-                $sslArgs = @(
-                    'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
-                    '-nodes', '-days', "$CertDays", '-subj', ('/CN=' + $CommonName),
-                    '-keyout', $keyPath, '-out', $certPath
-                )
-                try { $null = (& $ssl.Exe @sslArgs 2>$null) } catch { }
-                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $keyPath)) {
-                    Fail 'Error generando certificado con openssl.exe.'
-                    exit 1
-                }
-                Warn 'Certificado generado SIN SANs (OpenSSL < 1.1.1).'
-            }
-        } else {
-            $pyScript = @'
-import sys, datetime, ipaddress
-from cryptography import x509
-from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-
-key_path, crt_path, cn, days = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-key = ec.generate_private_key(ec.SECP256R1())
-with open(key_path, "wb") as f:
-    f.write(key.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption()))
-
-name = x509.Name([
-    x509.NameAttribute(NameOID.COMMON_NAME, cn),
-    x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Arena Local Security"),
-    x509.NameAttribute(NameOID.COUNTRY_NAME, "US"),
-])
-dns = []
-for d in (cn, "localhost", "*.e2b.app"):
-    if d and d not in dns:
-        dns.append(d)
-subj_alt = [x509.DNSName(d) for d in dns] + [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
-now = datetime.datetime.now(datetime.timezone.utc)
-cert = (x509.CertificateBuilder()
-    .subject_name(name).issuer_name(name)
-    .public_key(key.public_key())
-    .serial_number(x509.random_serial_number())
-    .not_valid_before(now - datetime.timedelta(minutes=5))
-    .not_valid_after(now + datetime.timedelta(days=days))
-    .add_extension(x509.SubjectAlternativeName(subj_alt), critical=False)
-    .add_extension(x509.KeyUsage(
-        digital_signature=True, content_commitment=False,
-        key_encipherment=True, data_encipherment=False,
-        key_agreement=True, key_cert_sign=False, crl_sign=False,
-        encipher_only=False, decipher_only=False), critical=True)
-    .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
-    .sign(key, hashes.SHA384()))
-with open(crt_path, "wb") as f:
-    f.write(cert.public_bytes(serialization.Encoding.PEM))
-print("[+] Certificado ECDSA P-256 generado con cryptography")
-'@
-            $tmpPy = Join-Path $tmpBase 'yuna_gen_cert.py'
-            Set-Content -LiteralPath $tmpPy -Value $pyScript -Encoding ASCII
-            try {
-                $out = ''
-                try { $out = (& $pyExe $tmpPy $keyPath $certPath $CommonName "$CertDays" 2>&1) -join "`n" } catch { $out = $_.Exception.Message }
-                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $keyPath)) {
-                    Fail 'Error generando certificado con cryptography.'
-                    Fail ('Detalle: ' + (($out -split "`n") -join ' | '))
-                    exit 1
-                }
-            } finally {
-                Remove-Item -LiteralPath $tmpPy -ErrorAction SilentlyContinue
-            }
+        $env:YUNA_CERT_NAME = $CertName
+        $env:YUNA_LEAF_DAYS = "$CertDays"
+        $sanList = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($d in @($CommonName, 'localhost', '*.e2b.app')) {
+            if ($d -and -not $sanList.Contains($d)) { $sanList.Add($d) }
+        }
+        $env:YUNA_SAN = (@($sanList) -join ',')
+        $setupArgs = New-Object 'System.Collections.Generic.List[string]'
+        $setupArgs.Add((Join-Path $root 'server.py'))
+        $setupArgs.Add('--setup-cert')
+        if ($Force) { $setupArgs.Add('--force-cert') }
+        Step 'Generando con server.py --setup-cert (CA 10 anos + hoja corta)...'
+        $log = ''
+        try { $log = (& $pyExe @setupArgs 2>&1) -join "`n" } catch { $log = $_.Exception.Message }
+        foreach ($l in ($log -split "`n")) {
+            if ("$l".Trim()) { Write-Host ('     ' + "$l".Trim()) -ForegroundColor DarkGray }
         }
         if (-not ((Test-Path -LiteralPath $keyPath) -and (Test-Path -LiteralPath $certPath))) {
-            Fail 'No se generaron los ficheros de certificado.'
+            Fail 'server.py no genero el par de certificados.'
             exit 1
         }
         if (-not (Test-CertPair $certPath $keyPath)) {
-            Fail ('El par generado no carga en TLS (KEY_VALUES_MISMATCH): revisa ' + $CertDir)
+            Fail ('El par generado no carga en TLS; revisa la carpeta ' + $CertDir)
             exit 1
         }
-        Ok 'Certificado ECDSA P-256 (ecdsa-with-SHA384) generado y emparejado con su clave.'
+        if (-not (Test-Path -LiteralPath $caPath)) {
+            Warn 'No se pudo crear la CA local: el certificado queda autofirmado (candado con aviso).'
+        } else {
+            Ok 'Certificado ECDSA P-256 emitido por la CA local, con cadena hoja+CA.'
+        }
     }
+    $env:YUNA_CERT_NAME = ''
+    $env:YUNA_LEAF_DAYS = ''
+    $env:YUNA_SAN = ''
 
     # -------------------------------------------------------------
     # 5b) Permisos NTFS de la clave privada
@@ -672,12 +623,55 @@ print("[+] Certificado ECDSA P-256 generado con cryptography")
     try {
         if (Get-Command icacls -ErrorAction SilentlyContinue) {
             $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-            & icacls $keyPath /inheritance:r /grant ($me + ':F') 2>$null | Out-Null
-            Ok "Permisos de la clave restringidos a $me"
+            foreach ($f in @($keyPath, $caKeyPath)) {
+                if ($f -and (Test-Path -LiteralPath $f)) {
+                    & icacls $f /inheritance:r /grant ($me + ':F') 2>$null | Out-Null
+                }
+            }
+            Ok "Permisos de las claves privadas restringidos a $me"
         }
     } catch {
-        Warn 'No se pudieron ajustar los permisos ACL de la clave privada.'
+        Warn 'No se pudieron ajustar los permisos ACL de las claves privadas.'
     }
+
+    # -------------------------------------------------------------
+    # 5c) Confianza del navegador: raiz local y politica HSTS cacheada
+    # -------------------------------------------------------------
+    if ((-not $NoTrustCA) -and (Test-Path -LiteralPath $caPath)) {
+        Step 'Confianza del navegador: instalando la CA local en el almacen de raices...'
+        $already = $false
+        try {
+            $stored = @(Get-ChildItem -Path 'Cert:\CurrentUser\Root' -ErrorAction Stop |
+                        Where-Object { $_.Subject -match $caCN })
+            if ($stored.Count -gt 0) { $already = $true }
+        } catch { $already = $false }
+        if ($already) {
+            Ok 'La CA local ya estaba instalada como raiz de usuario.'
+        } elseif (Get-Command certutil -ErrorAction SilentlyContinue) {
+            $ct = ''
+            try { $ct = (& certutil -addstore -user Root $caPath 2>&1) -join "`n" } catch { $ct = $_.Exception.Message }
+            if ($LASTEXITCODE -eq 0 -or $ct -match 'Cert Add Cert Store') {
+                Ok 'CA instalada como raiz de usuario: Edge y Chrome muestran el candado completo.'
+            } else {
+                Warn 'certutil no pudo importar la CA. Importala a mano con:'
+                Warn ('   certutil -addstore -user Root "' + $caPath + '"')
+                Warn '   (o doble clic en yuna-ca.pem > Instalar certificado > Usuario actual >'
+                Warn '    Entidades de certificacion de raiz confiables)'
+            }
+        } else {
+            Warn ('certutil no esta disponible; importa manualmente ' + $caPath)
+        }
+        Warn ('Para quitar la confianza cuando termines:  certutil -delstore -user Root "' + $caCN + '"')
+    } elseif (Test-Path -LiteralPath $caPath) {
+        Warn ('-NoTrustCA activa: para el candado ejecuta  certutil -addstore -user Root "' + $caPath + '"')
+    }
+
+    Write-Host ''
+    Warn 'Si el navegador ya mostro "el sitio web usa HSTS", esa politica queda CACHEADA y'
+    Warn 'oculta el enlace "Continuar" aunque el servidor ya no envie HSTS. Se limpia asi:'
+    Warn '   edge://net-internals/#hsts  ->  Delete domain security policies  ->  localhost  ->  Delete'
+    Warn '   (en Chrome: chrome://net-internals/#hsts) y despues reinicia el navegador.'
+
 
     # -------------------------------------------------------------
     # 6) Lanzadores start.bat / start.ps1 (ruta absoluta del interprete)
@@ -727,6 +721,7 @@ print("[+] Certificado ECDSA P-256 generado con cryptography")
     Write-Host ("  Venv   : {0}" -f $VenvDir)
     Write-Host ("  Cert   : {0}" -f $certPath)
     Write-Host ("  Key    : {0}" -f $keyPath)
+    if (Test-Path -LiteralPath $caPath) { Write-Host ("  CA     : {0}" -f $caPath) }
     Write-Host ("  Arrancar: .\start.bat  ->  https://localhost:{0}" -f $Port) -ForegroundColor Cyan
     Write-Host ("  Activar entorno -> .\{0}\Scripts\Activate.ps1" -f $VenvDir) -ForegroundColor Yellow
     Write-Host ''
