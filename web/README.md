@@ -24,6 +24,8 @@ Para OpenSSL hace lo mismo: `PATH` + rutas de ShiningLight/WinGet/Chocolatey/Sco
 
 Opciones: `-Python 3.12`, `-PythonPath C:\Program Files\Python312\python.exe`, `-OpenSSLPath ...`, `-Port 8443`, `-VenvDir .vent`, `-CertName server`, `-CertDays 3650`, `-CommonName localhost`, `-Force` (regenera el certificado), `-NoVenv`, `-NoWinget`, `-Launch`.
 
+El sondaje de cada candidato **no usa `python -c "..."`**: PowerShell arma la línea de órdenes como `python.exe -c "...."` y las comillas dobles del código Python rompen `argv` (reglas msvcrt), así que el intérprete recibe un programa corrupto y sale con código ≠ 0 —se traducía en «Python no encontrado» teniendo Python 3.12 instalado en `C:\Program Files\Python312`. Ahora el script de sondaje se escribe en `%TEMP%\yuna_py_probe.py` y se ejecuta por ruta, sin comillas en la línea de órdenes. Si aun así fallara, queda una red de seguridad: si existe un `python.exe` cuyo directorio coincide con la versión pedida, se usa directamente (avisando), y al final se lista **por qué** rechazó cada candidato.
+
 Si quieres dejar de pagar el peaje del alias del Store: **Configuración → Aplicaciones → Configuración avanzada de aplicaciones → «Alias de aplicación de ejecución de Python»** → desactivar.
 
 > **Importante:** `install.ps1` se mantiene deliberadamente en **ASCII puro y sin bloques de comentario `<# ... #>`**. Windows PowerShell 5.1 lee los ficheros sin BOM con la codepage ANSI del sistema; si aparecen tildes o `·` dentro de la ayuda commentada, el analizador puede cerrar el bloque antes de tiempo y producir errores del tipo `ParserError: Falta la expresión después del operador unario "-"`.
