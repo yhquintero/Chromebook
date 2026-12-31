@@ -22,6 +22,15 @@ pwsh -ExecutionPolicy Bypass -File .\install.ps1
 
 Opciones: `-Python 3.12`, `-Port 8443`, `-VenvDir .vent`, `-CertName server`, `-CertDays 3650`, `-CommonName localhost`, `-Force` (regenera el certificado), `-NoVenv`, `-NoWinget`, `-Launch`.
 
+> **Importante:** `install.ps1` se mantiene deliberadamente en **ASCII puro y sin bloques de comentario `<# ... #>`**. Windows PowerShell 5.1 lee los ficheros sin BOM con la codepage ANSI del sistema; si aparecen tildes o `·` dentro de la ayuda commentada, el analizador puede cerrar el bloque antes de tiempo y producir errores del tipo `ParserError: Falta la expresión después del operador unario "-"`.
+
+Si `install.ps1` sigue fallando tras un `git pull`, comprueba que no quedó una fusión duplicada (una sola línea `[CmdletBinding()]` y una sola `param(`):
+
+```powershell
+(Select-String -Path .\install.ps1 -Pattern '^\[CmdletBinding\(\)\]','^param\(').Count   # debe dar 2
+(Select-String -Path .\install.ps1 -Pattern '^<<<<<<<','^>>>>>>>').Count                # debe dar 0
+```
+
 ## Asesoría de lenguajes
 
 | Capa | Elección | Por qué |
