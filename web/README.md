@@ -10,6 +10,18 @@ python3 web/server.py          # escucha en https://0.0.0.0:8443
 
 Requiere solo **Python 3.12 + OpenSSL** (para generar el certificado ECDSA P-256 si no existe). Si no hay `openssl` en `PATH`, `server.py` usa automáticamente el módulo Python `cryptography` como respaldo. Sin `npm`, sin CDN.
 
+### Windows (panel visual)
+
+```powershell
+cd web
+powershell -ExecutionPolicy Bypass -File .\Panel_Control.ps1
+```
+
+Abre una ventana con tarjetas de estado, botones y registro en vivo: arrancar/detener el
+servidor, emitir la CA, confiarla, purgar HSTS y copiar los comandos del programador.
+Sin dependencias adicionales (WPF ya viene con Windows). Sección detallada:
+[Panel gráfico de control](#panel-gr%C3%A1fico-de-control-panel_controlps1).
+
 ### Windows (instalador automatizado)
 
 ```powershell
@@ -56,6 +68,45 @@ certutil -delstore  -user Root "YUNA Local CA"        # quitar cuando termines
 Sin el instalador: `python server.py --setup-cert` y luego el `certutil` de arriba. En el README de PowerShell 7 o 5.1 da igual. También vale doble clic sobre `yuna-ca.pem` → *Instalar certificado* → **Usuario actual** → **Entidades de certificación de raíz confiables**. Después hay que **reiniciar el navegador** para que relea el almacén.
 
 `install.ps1` instala la CA automáticamente; con `-NoTrustCA` se omite y deja las instrucciones.
+
+## Panel gráfico de control (`Panel_Control.ps1`)
+
+Ventana WPF nativa (sin dependencias, sin servidor de desarrollo) para no tener que
+acordarse de los comandos: detecta Python y OpenSSL, emite el par CA+hoja, instala la
+raíz, arranca y detiene `server.py`, y muestra el registro en vivo.
+
+```powershell
+cd C:\Chromebook\web
+powershell -ExecutionPolicy Bypass -File .\Panel_Control.ps1            # ventana
+powershell -ExecutionPolicy Bypass -File .\Panel_Control.ps1 -Selftest  # sin ventana
+```
+
+Qué hace cada botón:
+
+| Zona | Acción | Equivalente por consola |
+| --- | --- | --- |
+| Servidor | Arrancar / Detener / Abrir en el navegador | `$env:PORT="8443"; .\start.ps1` (o `.vent\Scripts\python.exe server.py`) |
+| Entorno | Comprobar entorno | `Panel_Control.ps1 -Selftest` |
+| Entorno | Instalar / Reparar | `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Force` |
+| Certificados | Re-emitir CA + certificado | `python server.py --setup-cert --force-cert` |
+| Certificados | Confiar / Quitar la CA | `certutil -addstore -user Root .\certs\yuna-ca.pem` / `certutil -delstore -user Root "YUNA Local CA"` |
+| Certificados | Purgar caché HSTS | abre `edge://net-internals/#hsts` (o `chrome://`) |
+| Certificados | Diagnóstico TLS | conecta con `SslStream` y muestra protocolo, cipher, clave, emisor y caducidad |
+| Recuperación | Copiar comandos flashrom / abrir guía y checklist | portapapeles + `Start-Process` |
+
+Detalles que importan:
+
+- La tarjeta **CERTIFICADO** distingue cuatro estados: *no existe*, *autofirmado* (no da
+  candado), *cadena sin CA local* y **CA local + cadena** (candado real). Nunca se fía de
+  que los ficheros existan: carga el par con `ssl.SSLContext.load_cert_chain()`.
+- El puerto es editable; el panel pasa `PORT` al servidor y comprueba el puerto de forma
+  **asíncrona** (`BeginConnect`), así que la ventana no se congela aunque el puerto esté
+  filtrado por el firewall.
+- Si el host de PowerShell está en MTA, el script se relanza solo con
+  `powershell -STA -File …` (WPF exige STA).
+- `-Selftest` es lo que conviene ejecutar primero si algo falla: saca por consola el
+  Python detectado, OpenSSL, el estado del par y el resultado del handshake TLS.
+- Cerrar la ventana termina el servidor y la tarea en curso.
 
 ## Solución de problemas en Windows
 
