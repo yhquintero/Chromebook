@@ -1,0 +1,5 @@
+# Proyecto sin dependencias obligatorias de Python (solo stdlib).
+# Requiere Python 3.12 y, para generar el certificado ECDSA P-256:
+#   - OpenSSL (openssl.exe en PATH o en C:\Program Files\OpenSSL-Win64\bin)
+#   - o bien: pip install cryptography  (respaldo usado por install.ps1)
+# Sin pip install obligatorio, sin npm y sin CDN.
