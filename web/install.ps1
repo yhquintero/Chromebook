@@ -102,25 +102,54 @@ try {
     #  El alias del Microsoft Store (WindowsApps\python.exe) intercepta
     #  'python' y 'python3' aunque Python este instalado en Program Files.
     #  Por eso se excluye explicitamente y se busca por otras vias.
-    $probeCode = 'import sys; print(sys.executable + "|" + ".".join(map(str, sys.version_info[:3])))'
+    #  El probe se escribe en un FICHERO .py y se ejecuta por ruta, no con -c:
+    #  PowerShell arma la linea de 64 bits como  python.exe -c "...."  y las
+    #  comillas dobles del codigo Python rompean argv (msvcrt), de modo que
+    #  el interprete recibe un programa corrupto y sale con codigo != 0.
+    #  Ese era el fallo real: ni 'py.exe' ni C:\Program Files\Python312
+    #  \python.exe pasaban el sondaje.
+    $tmpBase = if ($env:TEMP) { $env:TEMP } elseif ($env:TMP) { $env:TMP } else { $root }
+    $probeFile = Join-Path $tmpBase 'yuna_py_probe.py'
+    $probeSrc = @(
+        "import sys",
+        "print(str(sys.executable) + '##' + '.'.join(map(str, sys.version_info[:3])))"
+    ) -join "`n"
+    try { Set-Content -LiteralPath $probeFile -Value $probeSrc -Encoding ASCII } catch { }
 
-    function Probe-PythonExe([string]$exe, [string]$code) {
-        if (-not $exe) { return $null }
-        if (-not (Test-Path -LiteralPath $exe)) { return $null }
-        if ($exe -match '(?i)\\WindowsApps\\') { return $null }
-        if ($exe -match '(?i)\\Microsoft\\.StoreApp\\') { return $null }
+    function Probe-PythonExe([string]$exe, [string]$pfile) {
+        if (-not $exe) { return @{ Ok = $false; Why = 'ruta vacia' } }
+        if (-not (Test-Path -LiteralPath $exe)) { return @{ Ok = $false; Why = 'no existe' } }
+        if ($exe -match '(?i)\\WindowsApps\\') { return @{ Ok = $false; Why = 'alias del Microsoft Store' } }
+        if ($exe -match '(?i)\\Microsoft\\.StoreApp\\') { return @{ Ok = $false; Why = 'alias del Microsoft Store' } }
         $o = ''
-        try { $o = (& $exe -c $code 2>$null) -join '' } catch { return $null }
-        if ($LASTEXITCODE -ne 0) { return $null }
-        $b = "$o".Trim() -split '\|'
-        if ($b.Count -lt 2) { return $null }
-        if ($b[1] -notmatch '^(\d+)\.(\d+)(?:\.(\d+))?') { return $null }
+        $rc = -1
+        try {
+            if ($pfile -and (Test-Path -LiteralPath $pfile)) { $o = (& $exe $pfile 2>$null) -join "`n" }
+            else { $o = (& $exe --version 2>$null) -join "`n" }
+            $rc = $LASTEXITCODE
+        } catch { return @{ Ok = $false; Why = ('lanzo: ' + $_.Exception.Message) } }
+        if ($rc -ne 0) { return @{ Ok = $false; Why = ('salio con codigo ' + $rc) } }
+        $line = ''
+        foreach ($l in ("$o" -split "`n")) { if ($l -match '##') { $line = "$l".Trim(); break } }
+        $real = $exe
+        if ($line) {
+            $bits = $line -split '##', 2
+            if ($bits.Count -lt 2) { return @{ Ok = $false; Why = 'salida no parseable' } }
+            if ($bits[1] -notmatch '^(\d+)\.(\d+)(?:\.(\d+))?') { return @{ Ok = $false; Why = 'version no reconocida' } }
+            $real = $bits[0].Trim().Trim('"')
+        } elseif ("$o" -match '(?i)Python\s+(\d+)\.(\d+)(?:\.(\d+))?') {
+            # plan B: salida de 'python --version' (sin ruta del interprete)
+        } else {
+            return @{ Ok = $false; Why = 'sin salida utilizable' }
+        }
         $maj = [int]$Matches[1]
         $min = [int]$Matches[2]
         $pat = 0
         if ($Matches[3]) { $pat = [int]$Matches[3] }
+        if (-not $real -or -not (Test-Path -LiteralPath $real) -or $real -match '(?i)\\WindowsApps\\') { $real = $exe }
         return @{
-            Exe     = $b[0].Trim()
+            Ok      = $true
+            Exe     = $real
             Version = ($maj.ToString() + '.' + $min.ToString() + '.' + $pat.ToString())
             M       = $maj
             N       = $min
@@ -231,15 +260,17 @@ try {
 
     $good = New-Object 'System.Collections.Generic.List[object]'
     $seen = @{}
+    $diag = New-Object 'System.Collections.Generic.List[string]'
     $skippedAlias = $false
     foreach ($exe in $pool) {
         if (-not $exe) { continue }
-        if ($exe -match '(?i)\\WindowsApps\\') { $skippedAlias = $true; continue }
         $key = "$exe".ToLower()
         if ($seen.ContainsKey($key)) { continue }
         $seen[$key] = $true
-        $info = Probe-PythonExe $exe $probeCode
-        if ($info) { $good.Add($info) }
+        if ($exe -match '(?i)\\WindowsApps\\') { $skippedAlias = $true }
+        $res = Probe-PythonExe $exe $probeFile
+        if ($res.Ok) { $good.Add($res) }
+        else { $diag.Add(("{0}  ->  {1}" -f $exe, $res.Why)) }
     }
 
     $sel = $null
@@ -269,19 +300,39 @@ try {
         foreach ($x in (Get-PythonFromLauncher)) { $pool2.Add($x) }
         foreach ($x in (Get-PythonFromPath))     { $pool2.Add($x) }
         foreach ($exe in $pool2) {
+            if (-not $exe) { continue }
+            $info = Probe-PythonExe $exe $probeFile
+            if (-not $info.Ok) { continue }
+            if ($info.M -eq $wantMaj -and ($wantMin -lt 0 -or $info.N -eq $wantMin)) { $sel = $info; break }
+            if (-not $sel) { $sel = $info }
+        }
+    }
+
+    # Red de seguridad: existe un python.exe plausible pero el sondaje fallo
+    if (-not $sel) {
+        $flat = ($reqVer -replace '\.', '')
+        $pats = @(('Python' + [regex]::Escape($flat)), ('Python ?' + [regex]::Escape($reqVer)))
+        $fallback = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($exe in $pool) {
             if (-not $exe -or $exe -match '(?i)\\WindowsApps\\') { continue }
-            $info = Probe-PythonExe $exe $probeCode
-            if ($info -and $info.M -eq $wantMaj -and ($wantMin -lt 0 -or $info.N -eq $wantMin)) { $sel = $info; break }
-            if ($info -and -not $sel) { $sel = $info }
+            if (-not (Test-Path -LiteralPath $exe)) { continue }
+            foreach ($pt in $pats) {
+                if ($exe -match $pt) { $fallback.Add($exe); break }
+            }
+        }
+        if ($fallback.Count -gt 0) {
+            Warn ('El sondaje fallo pero existe un interprete plausible: {0}' -f $fallback[0])
+            Warn 'Se usara directamente (se vera si funciona al crear el venv).'
+            $sel = @{ Exe = $fallback[0]; Version = 'desconocida'; M = $wantMaj; N = $wantMin; P = 0 }
         }
     }
 
     if (-not $sel) {
         Fail "Python $Python no encontrado en el Registro, ni en Program Files, ni con el lanzador 'py'."
-        $exist = @($pool | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 6)
-        if ($exist.Count -gt 0) {
-            Warn 'Rutas que existen pero no son un interprete utilizable:'
-            foreach ($e in $exist) { Warn ("   {0}" -f $e) }
+        $why = @($diag | Select-Object -Unique | Select-Object -First 8)
+        if ($why.Count -gt 0) {
+            Warn 'Sondaje de candidatos (por que no sirvieron):'
+            foreach ($w in $why) { Warn ("   {0}" -f $w) }
         }
         if ($skippedAlias) {
             Warn "Se ignoro el alias del Microsoft Store (WindowsApps\\python.exe): no es un interprete real."
@@ -410,11 +461,14 @@ try {
             Warn "'$VenvDir' ya existe; no se recrea."
             $pyExe = $venvPy
         } else {
-            try { & $pyExe -m venv $VenvDir 2>&1 | Out-Null } catch { Warn ("venv: {0}" -f $_.Exception.Message) }
+            $vout = ''
+            try { $vout = (& $pyExe -m venv $VenvDir 2>$null) -join "`n" } catch { $vout = $_.Exception.Message }
             if ($venvPy -and (Test-Path -LiteralPath $venvPy)) {
                 Ok "Venv creado en '$VenvDir'."
                 $pyExe = $venvPy
             } else {
+                $brief = @(($vout -split "`n") | Where-Object { $_ } | Select-Object -First 3)
+                if ($brief.Count -gt 0) { Warn ('venv: ' + ($brief -join ' | ')) }
                 Warn 'No se pudo crear el venv; se usara el interprete base.'
             }
         }
@@ -529,7 +583,7 @@ with open(crt_path, "wb") as f:
     f.write(cert.public_bytes(serialization.Encoding.PEM))
 print("[+] Certificado ECDSA P-256 generado con cryptography")
 '@
-            $tmpPy = Join-Path $env:TEMP 'yuna_gen_cert.py'
+            $tmpPy = Join-Path $tmpBase 'yuna_gen_cert.py'
             Set-Content -LiteralPath $tmpPy -Value $pyScript -Encoding ASCII
             try {
                 $out = ''
@@ -621,5 +675,8 @@ print("[+] Certificado ECDSA P-256 generado con cryptography")
 
 }
 finally {
+    if ($probeFile -and (Test-Path -LiteralPath $probeFile)) {
+        Remove-Item -LiteralPath $probeFile -Force -ErrorAction SilentlyContinue
+    }
     Pop-Location
 }
