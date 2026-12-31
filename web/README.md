@@ -1,0 +1,37 @@
+# YUNA CONSOLE · Consola interactiva de recuperación CB5-571
+
+Aplicación web autohospedada, colorida y sin dependencias para diagnosticar, decodificar firmware y recuperar un **Acer Chromebook 15 CB5-571-C10Z (AURON_YUNA / YUNA)**.
+
+## Arranque
+
+```bash
+python3 web/server.py          # escucha en https://0.0.0.0:8443
+```
+
+Requiere solo **Python 3.11 + OpenSSL** (para generar el certificado ECDSA P-256 si no existe). Sin `pip install`, sin `npm`, sin CDN.
+
+## Asesoría de lenguajes
+
+| Capa | Elección | Por qué |
+| --- | --- | --- |
+| Interfaz | **HTML5 + CSS3 + JavaScript ES2020 (Vanilla)** | Auditables, offline, cero cadena de suministro; `Web Crypto API` para SHA-256 local del ROM |
+| Servidor HTTPS | **Python 3 · `http.server` + `ssl` + OpenSSL** | Soporte nativo de ECDSA P-256 y TLS 1.3; sin frameworks |
+| Hardware | **Bash + `flashrom` (Linux)** | Herramienta oficial de MrChromebox; evita el software Windows del CH341A |
+| Alternativa GUI | **AsProgrammer + driver WCH `CH341PAR`** | Solo si no se puede arrancar un Live USB de Linux |
+
+## Seguridad
+
+- Certificado **ECDSA NIST P-256 (`prime256v1`)** firmado con `ecdsa-with-SHA384` (`web/certs/`, ignorado por Git).
+- **TLS 1.3 / 1.2**, intercambio **ECDHE sobre P-256**, suites **AES-256-GCM / ChaCha20-Poly1305** (AEAD), sin RSA estático ni CBC.
+- **HSTS**, **CSP estricta** (`default-src 'self'`, sin `unsafe-inline`, sin terceros), `nosniff`, `no-referrer`, `Permissions-Policy`.
+- Servidor **de solo lectura**: `POST/PUT/DELETE` → `405`. Todo el progreso y el análisis de ROM ocurren en el navegador (`localStorage`, `FileReader`, `crypto.subtle`), sin subir archivos.
+- El servidor detecta TLS vs HTTP plano en el mismo puerto para ser compatible con el proxy HTTPS de la vista previa (que termina TLS con certificado validado por el navegador → candado activo).
+
+## Funcionalidades
+
+1. **Centro de mando**: identificación del equipo, progreso global y ruta maestra en 6 fases.
+2. **Diagnóstico**: motor de triagem por síntomas + **decodificador de ROM local** (tamaño, FMAP de 31 regiones, IFD, HWID, versión, SHA-256, veredicto de grabación segura).
+3. **Ruta interactiva**: 12 fases, 50 tareas, compuertas de seguridad obligatorias (voltaje ≤3,3 V, backup verificado, `--ifd -i bios`, versión UEFI 2609.3) y comandos adaptativos Linux/Windows · stock/UEFI.
+4. **Tablero de tareas**: filtros, impresión y exportación/importación JSON.
+5. **Biblioteca de comandos** buscable y **asesoría de software/lenguajes**.
+6. **Panel de seguridad** con estado del contexto seguro y detalle criptográfico.
