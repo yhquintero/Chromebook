@@ -3,7 +3,7 @@
 .SYNOPSIS
     Instalador del entorno .vent.
 .DESCRIPTION
-    - Verifica Python 3.11 y OpenSSL (únicas dependencias).
+    - Verifica Python 3.12 y OpenSSL (únicas dependencias).
     - Crea el virtualenv en la carpeta .vent.
     - Asegura requirements.txt (vacío: sin paquetes pip).
     - Genera certificado ECDSA P-256 autofirmado si no existe.
@@ -38,13 +38,13 @@ try {
     # ─────────────────────────────────────────────
     # 1) Python 3.11
     # ─────────────────────────────────────────────
-    Step "Localizando Python 3.11..."
+    Step "Localizando Python 3.12..."
     $pyExe    = $null
     $pyPrefix = @()
 
     $candidates = @(
-        @{ Exe = "py";         Prefix = @("-3.11") },
-        @{ Exe = "python3.11"; Prefix = @() },
+        @{ Exe = "py";         Prefix = @("-3.12") },
+        @{ Exe = "python3.12"; Prefix = @() },
         @{ Exe = "python3";    Prefix = @() },
         @{ Exe = "python";     Prefix = @() }
     )
@@ -53,7 +53,7 @@ try {
         try {
             $p   = $c.Prefix
             $ver = & $c.Exe @p --version 2>&1
-            if ($LASTEXITCODE -eq 0 -and "$ver" -match "Python 3\.11\.") {
+            if ($LASTEXITCODE -eq 0 -and "$ver" -match "Python 3\.12\.") {
                 $pyExe    = $c.Exe
                 $pyPrefix = $c.Prefix
                 Ok ("{0} {1} -> {2}" -f $c.Exe, ($c.Prefix -join ' '), $ver)
@@ -100,7 +100,7 @@ try {
         @"
 # Proyecto sin dependencias externas de Python.
 # Solo requiere:
-#   - Python 3.11 (stdlib, sin pip install)
+#   - Python 3.12 (stdlib, sin pip install)
 #   - OpenSSL (para generar el certificado ECDSA P-256)
 # No hay paquetes pip, npm ni CDN involucrados.
 "@ | Set-Content -LiteralPath $reqPath -Encoding UTF8
